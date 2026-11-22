@@ -2909,27 +2909,37 @@ fn to_json(record: &AvatarRecord) -> String {
     serde_json::to_string_pretty(record).unwrap_or_else(|error| format!("// {error}"))
 }
 
-/// The triangle target a person and a beast are judged by: the engine's
-/// `TRIANGLE_TARGET`, 33,500 on the WebGL2 tier (symbios-avatar's
+/// The triangle target a person is judged by: the engine's
+/// `TRIANGLE_TARGET`, 25,000 on the WebGL2 tier (symbios-avatar's
 /// docs/budget.md, "The numbers and where they live").
 ///
 /// **A copy, because the engine does not export it**: it lives in the
 /// engine's `tests/budget.rs`, where the sweeps that hold every body under it
-/// are. Re-read that table when the engine moves it. A winged body's is
-/// public, and read from the engine itself ([`triangle_ceiling`]).
-pub const TRIANGLE_TARGET: usize = 33_500;
+/// are. Re-read that table when the engine moves it; it moved from 33,500
+/// when the engine's milestone #16 banked what it took off a person (#63). A
+/// winged body's is public, and read from the engine itself
+/// ([`triangle_ceiling`]).
+pub const TRIANGLE_TARGET: usize = 25_000;
+
+/// The triangle target a beast is judged by: the engine's
+/// `BEAST_TRIANGLE_TARGET`, 29,800, a copy for [`TRIANGLE_TARGET`]'s reason.
+///
+/// A beast's own since the engine's milestone #16 (#63): the person's target
+/// came down under the dearest beast, which did not change, so the engine
+/// holds beasts where they stand instead.
+pub const BEAST_TRIANGLE_TARGET: usize = 29_800;
 
 /// The triangle ceiling the body a record describes is built under: a winged
 /// body's own (`symbios_avatar::wing::MAX_TRIANGLES`, symbios-avatar #421 and
-/// #423), which its cards are fitted to, and [`TRIANGLE_TARGET`] for a person,
-/// a beast and an archetype this build does not know.
+/// #423), which its cards are fitted to; [`BEAST_TRIANGLE_TARGET`] for a
+/// beast; and [`TRIANGLE_TARGET`] for a person and for an archetype this
+/// build does not know, which the engine builds as its default person.
 #[must_use]
 pub fn triangle_ceiling(archetype: &Archetype) -> usize {
     match archetype {
         Archetype::Winged(_) => symbios_avatar::wing::MAX_TRIANGLES,
-        Archetype::Humanoid(_) | Archetype::Quadruped(_) | Archetype::Unknown { .. } => {
-            TRIANGLE_TARGET
-        }
+        Archetype::Quadruped(_) => BEAST_TRIANGLE_TARGET,
+        Archetype::Humanoid(_) | Archetype::Unknown { .. } => TRIANGLE_TARGET,
     }
 }
 
@@ -5288,18 +5298,26 @@ mod tests {
     #[test]
     fn the_budget_readout_reads_each_plan_s_own_ceiling() {
         // A winged body is built under its own ceiling, the engine's, and a
-        // person and a beast under the target the engine's budget sweeps hold
-        // them to (docs/budget.md); none of them is the 30,000 the readout
-        // printed before.
+        // person and a beast under the targets the engine's budget sweeps hold
+        // them to (docs/budget.md): since the engine's milestone #16 a beast's
+        // is its own (#63). None of them is the 30,000 the readout printed
+        // before.
         assert_eq!(
             triangle_ceiling(&Archetype::Winged(WingedParams::default())),
             symbios_avatar::wing::MAX_TRIANGLES
         );
         assert_eq!(symbios_avatar::wing::MAX_TRIANGLES, 27_200);
-        assert_eq!(triangle_ceiling(&Archetype::default()), 33_500);
+        assert_eq!(triangle_ceiling(&Archetype::default()), 25_000);
         assert_eq!(
             triangle_ceiling(&Archetype::Quadruped(QuadrupedParams::default())),
-            33_500
+            29_800
+        );
+        assert_eq!(
+            triangle_ceiling(&Archetype::Unknown {
+                type_name: String::from("app.example.future"),
+                fields: serde_json::Map::new(),
+            }),
+            25_000
         );
     }
 
