@@ -1,6 +1,7 @@
-// The skin's forward fragment (#64): Bevy 0.20.1's own
+// The skin's forward fragment (#64, #66): Bevy 0.20.1's own
 // (bevy_pbr `src/render/pbr.wesl`) line for line, with specular occlusion
-// from the baked occlusion laid on between the decals and the lighting.
+// from the baked occlusion, and the same occlusion on direct light, laid on
+// between the decals and the lighting.
 // Every Bevy line number below is bevy_pbr 0.20.1's.
 // Everything a `StandardMaterial` draws - textures, alpha masks, decals,
 // unlit, fog and tone mapping, OIT, the draw distance's dither - draws as
@@ -29,6 +30,15 @@ import bevy_pbr::render::pbr_functions::visibility_range_dither;
 
 @if(MATERIAL_OIT_ENABLED)
 import bevy_core_pipeline::oit::draw::oit_draw;
+
+// How much of the baked occlusion direct light takes (#66): 0 leaves it to
+// shadow maps alone, as Bevy does; 1 darkens it by the whole occlusion, as
+// indirect light already is. Chosen by render on the engine's skin matrix
+// (symbios-avatar `scripts/skin-matrix.py`, label `68-direct` against
+// `64-final`): the whole occlusion deepens the eye sockets, the lip band and
+// an open mouth without a dirty look under any of its lights, and the face's
+// occlusion outside the mouth is mild enough that less would show nothing.
+const DIRECT_OCCLUSION: f32 = 1.0;
 
 // How buried a texel is, as specular sees it: Lagarde and de Rousiers 2014,
 // "Moving Frostbite to Physically Based Rendering", the line Bevy's own
@@ -148,6 +158,43 @@ fn fragment(
     let wanted = so * dot(before, vec3(1.0 / 3.0));
     pbr_input.specular_occlusion = select(0.0, wanted / max(kept, 1e-6), kept > 1e-6);
     pbr_input.material.reflectance = lowered;
+
+    // The baked occlusion on direct light too (#66). Bevy darkens the sun's
+    // and every lamp's light by shadow maps alone (`render/pbr_functions.wesl`
+    // 492, 553, 619, 662), and at a body's scale those cannot resolve an eye
+    // socket, the underside of a chin or an armpit, least of all on WebGL2's
+    // single cascade, so in sunlight the occlusion the engine bakes barely
+    // showed. No light direction goes into it: a texel's diffuse light is
+    // scaled by `direct` whichever way it comes. Its specular already takes
+    // `so` above.
+    //
+    // The lever is the base colour. On a dielectric with no transmission it
+    // reaches the lighting as the diffuse colour and nowhere else (lines
+    // 367-380 and 400: F0 comes from the reflectance, and the transmissive
+    // colours are zero), so scaling it scales every diffuse term, direct and
+    // indirect. Dividing `diffuse_occlusion` by the same factor gives each
+    // indirect term back the occlusion it had: the irradiance volume's
+    // (line 710), the environment's diffuse (741) and the ambient light's
+    // (755) are each the diffuse colour times `diffuse_occlusion`. Two shares
+    // inside them are not the diffuse colour's. The environment's diffuse
+    // carries its multiple-scattering specular
+    // (`light_probe/environment_map.wesl` 379-383), about 3% of it on the
+    // darkest skin, so an armpit's environment light rises by about 1%. The
+    // ambient light's specular share takes `ao / direct` where it took `ao`,
+    // which at a `DIRECT_OCCLUSION` of 1 is `so` alone instead of `ao * so`.
+    //
+    // A metal's base colour is its F0, not a diffuse colour, so scaling it
+    // would darken its reflections rather than its diffuse light: a metal
+    // takes none of this; skin is a dielectric. An unlit material draws its base
+    // colour as it is (below), so it takes none either. A lightmap would
+    // darken with the diffuse colour (line 698), and no skinned body has one.
+    let lit = (pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u;
+    let direct = select(1.0, mix(1.0, ao, DIRECT_OCCLUSION * (1.0 - metallic)), lit);
+    pbr_input.material.base_color = vec4(
+        pbr_input.material.base_color.rgb * direct,
+        pbr_input.material.base_color.a,
+    );
+    pbr_input.diffuse_occlusion = occlusion / max(direct, 1e-4);
 
     // in forward mode, we calculate the lit color immediately, and then apply some post-lighting effects here.
     var out: FragmentOutput;

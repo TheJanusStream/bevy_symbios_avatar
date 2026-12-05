@@ -1,5 +1,5 @@
 //! The skin's material: Bevy's own, with specular occlusion from the baked
-//! occlusion (#64).
+//! occlusion (#64) and the same occlusion on direct light (#66).
 //!
 //! The engine bakes ambient occlusion into the red channel of the skin's ORM
 //! map, and [`spawn`](crate::spawn) binds that image as the
@@ -9,15 +9,17 @@
 //! SSAO (lines 537-546), which WebGL2 does not have, and which no camera in
 //! the consuming application asks for. So the inside of a mouth, a nostril
 //! and every crease kept a full-strength highlight, and a night lamp in front
-//! of a face lit sparkles in all of them.
+//! of a face lit sparkles in all of them. And direct light takes shadow maps
+//! alone, which at a body's scale cannot resolve an eye socket or the
+//! underside of a chin, so in sunlight the occlusion barely showed.
 //!
 //! # What it does
 //!
 //! [`SkinMaterial`] is a [`StandardMaterial`] whose forward fragment is
-//! Bevy's own (`render/pbr.wesl`) line for line, with one step added between
+//! Bevy's own (`render/pbr.wesl`) line for line, with two steps added between
 //! the decals and the lighting: a specular occlusion `so` worked out from the
 //! occlusion Bevy has already sampled, applied through both inputs Bevy's
-//! lighting reads specular from.
+//! lighting reads specular from; and that occlusion laid on direct light.
 //!
 //! **F0, for the lamps.** A lamp's highlight reads F0 and nothing that could
 //! carry an occlusion, so the shader scales the material's reflectance by
@@ -51,15 +53,39 @@
 //! engine baked at an occlusion of 0.3 keeps about 30% of its reflections. The
 //! shader names the source of every number in it.
 //!
-//! **Two places take the occlusion on top of Bevy's own.** Bevy's ambient
-//! light multiplies its whole term, specular share included, by the diffuse
-//! occlusion and reads F0 for that share (`render/pbr_ambient.wesl` 26), so a
-//! skin texel's ambient specular takes about `ao * so`; it is the smallest
-//! term, and the consuming application's world sets its ambient light to
-//! nothing. And under SSAO, which is native only and asked for by no camera
-//! here, `ao` already holds SSAO's share, so lamps would be occluded by SSAO
-//! too, which Bevy itself never does; the environment takes it once, because
-//! the shader sets `specular_occlusion` rather than multiplying Bevy's.
+//! **The occlusion on direct light (#66).** The shader scales the base colour
+//! by `direct = mix(1, ao, DIRECT_OCCLUSION)` and divides `diffuse_occlusion`
+//! by the same factor. On a dielectric with no transmission the base colour
+//! reaches Bevy's lighting only as the diffuse colour
+//! (`render/pbr_functions.wesl` 367-380, 400), so the sun's and every lamp's
+//! diffuse light darkens by `direct`, while the irradiance volume, the
+//! environment's diffuse and the ambient light (lines 710, 741, 755), each the
+//! diffuse colour times `diffuse_occlusion`, keep exactly the occlusion they
+//! had. No light direction goes into it. `DIRECT_OCCLUSION` is 1, the whole
+//! occlusion, chosen on the engine's skin matrix: up close it deepens the eye
+//! sockets, the lip band and an open mouth's interior without a dirty look;
+//! at the game's camera it moves a light face by 2.5 to 4.3 luma levels on
+//! average, a few pixels at the eyes, the nose and the mouth by up to 28 - more
+//! than the engine's whole texturing milestone moved it, and still hard to see
+//! at 20 px. A metal, whose base colour is its F0 and not a diffuse colour, and
+//! an unlit material take none of it.
+//!
+//! **Where the occlusion is not exactly Bevy's.** Bevy's ambient light
+//! multiplies its whole term, specular share included, by
+//! `diffuse_occlusion` and reads F0 for that share (`render/pbr_ambient.wesl`
+//! 26). The direct-light step divides that occlusion by `direct`, so at a
+//! `DIRECT_OCCLUSION` of 1 a skin texel's ambient specular takes `so` alone,
+//! as a lamp's highlight does, where it took about `ao * so`; it is the
+//! smallest term either way, and the consuming application's world sets its
+//! ambient light to nothing. The environment's diffuse carries a
+//! multiple-scattering specular share (`light_probe/environment_map.wesl`
+//! 379-383), about 3% of it on the darkest skin, which the division lifts by
+//! about 1% in an armpit. And under SSAO, which is native only and asked for
+//! by no camera here, `ao` already holds SSAO's share, so lamps would be
+//! occluded by SSAO too, in their highlights through F0 and in their diffuse
+//! light through the base colour, which Bevy itself never does; the
+//! environment takes it once, because the shader sets `specular_occlusion`
+//! rather than multiplying Bevy's.
 //!
 //! # What it costs
 //!
@@ -69,9 +95,10 @@
 //! material's bind group layout is a `StandardMaterial`'s exactly, and on
 //! WebGL2 the skin still takes the 10 of 16 texture units a plain
 //! `StandardMaterial` takes (measured in symbios-avatar #500). The shader adds
-//! one `pow`, one `sqrt`, one more evaluation of Bevy's `F_AB` (its polynomial,
-//! or a sample of the view's DFG table where the view binds one, which the
-//! lighting samples anyway) and a few dozen arithmetic operations per fragment.
+//! one `pow`, one `sqrt`, one division, one more evaluation of Bevy's `F_AB`
+//! (its polynomial, or a sample of the view's DFG table where the view binds
+//! one, which the lighting samples anyway) and a few dozen arithmetic
+//! operations per fragment.
 //!
 //! **No bindless draw on native.** Bevy draws a `StandardMaterial` bindless
 //! where the GPU allows, and an `ExtendedMaterial` only if its extension is
@@ -127,8 +154,9 @@ const SHADER: &str = "embedded://bevy_symbios_avatar/skin_material.wesl";
 
 /// The material a body's skin is drawn with, where the app has registered it.
 ///
-/// A [`StandardMaterial`] with specular occlusion from its own occlusion
-/// texture; see the [module documentation](self).
+/// A [`StandardMaterial`] that takes specular occlusion, and occlusion on
+/// direct light, from its own occlusion texture; see the
+/// [module documentation](self).
 pub type SkinMaterial = ExtendedMaterial<StandardMaterial, SkinExtension>;
 
 /// The skin's half of a [`SkinMaterial`]: a shader and nothing else.
