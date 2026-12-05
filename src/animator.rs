@@ -1151,6 +1151,9 @@ pub fn adopt_bodies(
 /// is Bevy's own change detection on the resource, which is set by the window
 /// that moved the slider. Nothing below writes through the [`ResMut`] unless
 /// the thing it advances is running, so this system cannot keep waking itself.
+/// A body built since the last frame wakes it the same way, through the change
+/// detection on its [`AvatarBody`] (#65): nothing that body does writes the
+/// window, and the held poses are still owed to it.
 ///
 /// **Nothing is moving and nothing changed**, and then nothing is written at
 /// all. Not an optimisation: a viewer that rewrites a resting pose every frame
@@ -1168,7 +1171,12 @@ pub fn steer(
     // answer it wants.
     mut bodies: Query<(Entity, Ref<AvatarBody>, &mut AvatarDriver), Without<Drive>>,
 ) {
-    let asked = animator.is_changed();
+    // **A body that arrived since the last frame asks too** (#65): one built
+    // after the frame the window asked on - a late build, the editor's rebuild
+    // - writes nothing to the window to wake on, and with nothing moving it
+    // stood in its rest pose with the held opening and gaze never applied, so
+    // `--still --open` shot a shut mouth.
+    let asked = animator.is_changed() || bodies.iter().any(|(_, body, _)| body.is_changed());
     let (resting, unasked) = pending(
         &animator,
         bodies
@@ -1283,7 +1291,7 @@ pub fn steer(
             // wants to ask. It no longer drives geometry: writing one used to
             // rebuild the eye meshes, which is what a blink cost before the lids
             // had joints.
-            if animator.blinking || asked || body.is_added() {
+            if animator.blinking || asked {
                 commands
                     .entity(entity)
                     .insert(AvatarClosure(driven.closure));
@@ -3379,6 +3387,54 @@ mod tests {
             .find(|closure| closure.0 > 0.5)
             .is_some();
         assert!(shut, "a held closure was never written");
+    }
+
+    #[test]
+    fn a_body_built_while_nothing_moves_still_takes_the_held_opening() {
+        // #65: `viewer --still --open 0.35` shot a shut mouth. The window's
+        // only asking frame was its first, before the body existed, and a body
+        // built afterwards wrote nothing to wake on; so did one the editor
+        // rebuilt while nothing moved. Asserted on the frame after each build
+        // too, so a fix that woke the window for good would fail here.
+        let mut app = bare_app();
+        {
+            let mut animator = app.world_mut().resource_mut::<Animator>();
+            animator.walking = false;
+            animator.blinking = false;
+            animator.tracking = false;
+            animator.talking = false;
+            animator.opening = 0.35;
+        }
+        tick(&mut app);
+        let held = |app: &mut App| {
+            let mut bodies = app
+                .world_mut()
+                .query::<(&AvatarBody, Option<&AvatarPose>)>();
+            let (body, pose) = bodies.single(app.world()).expect("one body");
+            let pivot = jaw_pivot(&body.avatar.rig).expect("a humanoid has a jaw");
+            pose.map_or(0.0, |pose| pose.0.rotations[pivot].to_axis_angle().1)
+        };
+        app.world_mut().spawn(SpawnAvatar::from(AvatarRecord::new(
+            "Late",
+            Archetype::default(),
+        )));
+        for build in ["built late", "rebuilt"] {
+            if build == "rebuilt" {
+                rebuild_as(&mut app, AvatarRecord::new("Rebuilt", Archetype::default()));
+            }
+            tick(&mut app);
+            tick(&mut app);
+            let angle = held(&mut app);
+            assert!(
+                (angle - 0.35).abs() < 1e-3,
+                "a body {build} while nothing moved holds its jaw at {angle:.3} rad, not 0.35"
+            );
+            assert_eq!(
+                app.world().resource::<Wrote>().0,
+                0,
+                "a body {build} kept the still window writing"
+            );
+        }
     }
 
     #[test]
