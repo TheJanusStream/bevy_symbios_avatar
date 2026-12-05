@@ -8,10 +8,10 @@
 //!
 //! Where it has to make a choice the engine did not — how a material is
 //! parameterised, which colour space a buffer is in — the choice is written
-//! down beside it, in [`spawn`] for materials and [`convert`] for buffers,
-//! because a difference between the two renderers that is really a difference
-//! in those choices is exactly the false diagnosis this crate is meant to
-//! prevent.
+//! down beside it, in [`spawn`] for materials, [`convert`] for buffers and
+//! [`skin_material`] for the one shader of its own, because a difference
+//! between the two renderers that is really a difference in those choices is
+//! exactly the false diagnosis this crate is meant to prevent.
 //!
 //! # Why it exists
 //!
@@ -166,6 +166,7 @@ pub mod driver;
 #[cfg(feature = "editor")]
 pub mod editor;
 pub mod ground;
+pub mod skin_material;
 pub mod spawn;
 pub mod strips;
 
@@ -178,6 +179,7 @@ pub use driver::{AvatarDriver, Drive, Drove, drive_avatar_bodies};
 #[cfg(feature = "editor")]
 pub use editor::{EditedAvatar, RecordEditor, RecordEditorPlugin};
 pub use ground::GroundPatch;
+pub use skin_material::{SkinExtension, SkinMaterial};
 pub use spawn::{
     AvatarBody, AvatarClosure, AvatarJoints, AvatarPose, HAIR_MARGIN, HAIR_SWITCH, HairLod,
     HairTier, SpawnAvatar, spawn_avatar,
@@ -212,6 +214,15 @@ pub enum AvatarSystems {
 /// declares the [`AvatarSystems`] order every other plugin in this crate hangs
 /// off. Bring your own camera and lights: this crate draws a body and holds no
 /// opinion about the scene it stands in.
+///
+/// It also registers [`SkinMaterial`], the skin's material, and embeds its
+/// shader (#64). **Add it after `DefaultPlugins`.** Both need `AssetPlugin`
+/// to have been added first, as `DefaultPlugins` and `MinimalPlugins` plus
+/// `AssetPlugin` both do; without it the plugin still builds, and bodies draw
+/// their skin with a plain `StandardMaterial` as they did before. Drawing the
+/// material needs the render app to exist first as well: an app that adds
+/// `RenderPlugin` after this plugin gives the skin a material nothing draws
+/// (see [`skin_material`]).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AvatarPlugin;
 
@@ -249,5 +260,8 @@ impl Plugin for AvatarPlugin {
             Update,
             driver::drive_avatar_bodies.in_set(AvatarSystems::Animate),
         );
+        // The skin's material and its shader (#64), where the app has an
+        // asset server to take them.
+        skin_material::register(app);
     }
 }

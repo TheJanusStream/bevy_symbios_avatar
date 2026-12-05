@@ -46,7 +46,19 @@
 //! cargo run --release -F builtin-clips --example viewer -- --brow sculpted --chin sculpted 0.3
 //! cargo run --release -F builtin-clips --example viewer -- --sleeve 0.3 --leg calf  # lengths
 //! cargo run --release -F builtin-clips --example viewer -- --top-colour 0.8,0.2,0.2 --trousers-texture Fabric,6
+//! cargo run --release -F builtin-clips --example viewer -- --melanin 1  # complexion VI; I is 0
+//! cargo run --release -F builtin-clips --example viewer -- --face --open 0.2 --lamp --shot spot.png  # a night lamp
 //! ```
+//!
+//! **Skin under the lighting matrix** (#64): `--melanin X` sets the record's
+//! skin melanin, 0 to 1, after `--seed`, so a complexion can be shot on any
+//! body - the engine's lighting matrix (its `scripts/skin-matrix.py`) shoots I,
+//! III, V and VI at 0, 0.4, 0.75 and 1. `--lamp` turns the stage to that
+//! matrix's SPOT light: night, the key light the moon behind the body at
+//! Overlands' moonlight, the fill at its night share, and a white spot lamp
+//! two metres in front of the face at eye height, aimed at the nose, at the
+//! matrix's power. It is the shot the open mouth and the nostrils are judged
+//! on, which the matrix's own walker cannot open.
 //!
 //! **Hair styles by name**, one flag a region, each taking the style's wire name
 //! and, where the style carries one, its axis (default 0.5, the panel's middle):
@@ -303,7 +315,14 @@ fn main() {
     .add_systems(Startup, (stage, pick_clip, plan_strip).chain())
     .add_systems(
         Update,
-        (frame_on_body, shortcuts, shoot, tilt_floor, turn_body),
+        (
+            frame_on_body,
+            shortcuts,
+            shoot,
+            tilt_floor,
+            turn_body,
+            follow_lamp.after(turn_body).after(travel),
+        ),
     )
     // Before the animate set, so the sample a frame captures is the sample
     // that was applied this frame rather than last frame's — and so is the
@@ -535,12 +554,104 @@ fn turn_body(animator: Res<Animator>, mut bodies: Query<&mut Transform, With<Ava
     }
 }
 
+/// The share of the noon key light the moon gives under `--lamp`: Overlands'
+/// `config::lighting::time_of_day::MOON_SHARE`, which its lighting matrix's
+/// night shots are lit by. 7% of this stage's 9,000 lx is 630 lx, inside
+/// Overlands' own bounds for the moon (400 to 2,000 lx), so no clamp is
+/// needed here.
+const MOON_SHARE: f32 = 0.07;
+/// The moon's colour, sRGB: Overlands'
+/// `config::lighting::time_of_day::MOON_COLOR`.
+const MOON_COLOR: [f32; 3] = [0.78, 0.86, 1.0];
+/// The share of the fill left at night: Overlands'
+/// `config::lighting::time_of_day::NIGHT_AMBIENT_SHARE`.
+const NIGHT_AMBIENT_SHARE: f32 = 0.25;
+
+/// The engine's lighting-matrix SPOT lamp, which `--lamp` stands in front of
+/// the face (symbios-avatar `scripts/skin-matrix.py`, its `SPOT` table and
+/// the body measures it places the lamp by).
+///
+/// **Placed by the matrix's measures of the default person**, in the body's
+/// own frame - feet at its root, facing `+Z` - and kept there as the body
+/// turns or travels ([`follow_lamp`]): a body of another stature is lit from
+/// the same place, a little high or low on its face, exactly as the matrix
+/// would light it.
+mod spot {
+    /// How far in front of the nose the lamp stands, metres (`SPOT`
+    /// `before_face`).
+    pub const BEFORE_FACE: f32 = 2.0;
+    /// The lamp's height over the feet: the eyes' (`EYES`).
+    pub const EYES: f32 = 1.6035;
+    /// Where it is aimed: the nose tip's height over the feet and its reach
+    /// in front of the body's axis (`NOSE`, `NOSE_FWD`).
+    pub const NOSE: f32 = 1.56;
+    pub const NOSE_FWD: f32 = 0.11;
+    /// Its brightness and range on the room's scale, and the cone, degrees
+    /// from the axis (`SPOT` `brightness`, `range`, `inner`, `outer`).
+    pub const BRIGHTNESS: f32 = 17.5;
+    pub const RANGE: f32 = 6.0;
+    pub const INNER_DEG: f32 = 12.0;
+    pub const OUTER_DEG: f32 = 20.0;
+    /// The bulb's radius, metres (`SPOT` `size`).
+    pub const SIZE: f32 = 0.05;
+    /// Overlands' map from a lamp's brightness to its power
+    /// (`src/world_builder/light/mod.rs`, `lumens`): the light's range is
+    /// lit to `FLOOR_LX` at brightness 1 at `REACH_SHARE` of its range.
+    pub const FLOOR_LX: f32 = 40.0;
+    pub const REACH_SHARE: f32 = 0.8;
+
+    /// The lamp's power in lumens, as Overlands draws it: about 202,700 lm,
+    /// which Bevy spreads as a point light of that power (16,128 cd), so the
+    /// nose two metres off is lit to about 3,900 lx - the matrix's 4,000 lx
+    /// aim less the range window.
+    pub fn lumens() -> f32 {
+        let reach = RANGE * REACH_SHARE;
+        BRIGHTNESS * 4.0 * std::f32::consts::PI * FLOOR_LX * reach * reach
+    }
+}
+
+/// Marks the `--lamp` spot light.
+#[derive(Component)]
+struct Lamp;
+
+/// The lamp's place in the body's own frame: [`spot::BEFORE_FACE`] in front
+/// of the nose at eye height, aimed at the nose.
+fn lamp_in_body() -> Transform {
+    let nose = Vec3::new(0.0, spot::NOSE, spot::NOSE_FWD);
+    Transform::from_xyz(0.0, spot::EYES, spot::NOSE_FWD + spot::BEFORE_FACE)
+        .looking_at(nose, Vec3::Y)
+}
+
+/// Keeps the `--lamp` spot in front of the face as the body turns or travels.
+///
+/// After both systems that move a body, so the lamp stands where the body
+/// is drawn this frame. Written only when it moved.
+fn follow_lamp(
+    bodies: Query<&Transform, (With<AvatarBody>, Without<Lamp>)>,
+    mut lamps: Query<&mut Transform, With<Lamp>>,
+) {
+    let Some(root) = bodies.iter().next() else {
+        return;
+    };
+    let wanted = root.mul_transform(lamp_in_body());
+    for mut lamp in &mut lamps {
+        if *lamp != wanted {
+            *lamp = wanted;
+        }
+    }
+}
+
 /// A ground plane, a key light and a camera.
 ///
 /// A figure in a void has nothing to be lit against and nothing to cast a
 /// shadow on, and a cast shadow is the strongest single cue that a body
 /// occupies space. That lesson came from the software renderer; it is the same
 /// lesson here.
+///
+/// **`--lamp` turns it to night** (#64): the key light becomes the moon,
+/// mirrored behind the body as the matrix's SPOT shot turns the body from the
+/// moon, the fill drops to its night share, and the matrix's spot lamp lights
+/// the face. Shadows as Overlands draws them: the moon casts, a lamp does not.
 fn stage(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -555,14 +666,41 @@ fn stage(
             ..default()
         })),
     ));
+    let night = flag("--lamp");
+    let [r, g, b] = MOON_COLOR;
     commands.spawn((
         DirectionalLight {
-            illuminance: 9_000.0,
+            illuminance: if night { 9_000.0 * MOON_SHARE } else { 9_000.0 },
+            color: if night {
+                Color::srgb(r, g, b)
+            } else {
+                Color::WHITE
+            },
             shadow_maps_enabled: true,
             ..default()
         },
-        Transform::from_xyz(3.0, 6.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y),
+        if night {
+            Transform::from_xyz(-3.0, 6.0, -4.0).looking_at(Vec3::ZERO, Vec3::Y)
+        } else {
+            Transform::from_xyz(3.0, 6.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y)
+        },
     ));
+    if night {
+        commands.spawn((
+            Lamp,
+            SpotLight {
+                color: Color::WHITE,
+                intensity: spot::lumens(),
+                range: spot::RANGE,
+                radius: spot::SIZE,
+                shadow_maps_enabled: false,
+                inner_angle: spot::INNER_DEG.to_radians(),
+                outer_angle: spot::OUTER_DEG.to_radians(),
+                ..default()
+            },
+            lamp_in_body(),
+        ));
+    }
     commands.spawn((
         Camera3d::default(),
         // **A portrait lens under `--face`, and it is not a nicety** (#13). A
@@ -615,7 +753,11 @@ fn stage(
         // manufacture.
         AmbientLight {
             color: Color::srgb(0.62, 0.66, 0.78),
-            brightness: 900.0,
+            brightness: if night {
+                900.0 * NIGHT_AMBIENT_SHARE
+            } else {
+                900.0
+            },
             affects_lightmapped_meshes: false,
         },
     ));
@@ -703,6 +845,12 @@ fn starting_editor() -> RecordEditor {
         record.sanitize();
     }
     if outfit_flags(&mut record.outfit) {
+        record.sanitize();
+    }
+    // `--melanin 1`: one complexion of the lighting matrix (#64). After the
+    // reroll, so a seeded body keeps everything else it rolled.
+    if let Some(melanin) = value("--melanin") {
+        record.skin.melanin = melanin.clamp(0.0, 1.0);
         record.sanitize();
     }
     let mut editor = RecordEditor::new(record);

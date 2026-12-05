@@ -43,6 +43,7 @@ use symbios_avatar::{Avatar, AvatarConfig, AvatarRecord, MeshKind, Pose};
 use crate::convert::{
     atlas_image, cloth_images, mesh_of, normal_image, orm_image, strand_mask_image,
 };
+use crate::skin_material;
 
 /// A request to build and draw a body.
 ///
@@ -259,6 +260,14 @@ pub fn build_requested_avatars(
 /// Separate from the system so a caller that already has an [`Avatar`] — one
 /// built off the main thread, or one being compared against another — does not
 /// have to go back through a record to draw it.
+///
+/// **The skin is drawn with a [`SkinMaterial`](crate::SkinMaterial) where the
+/// world holds its store** (#64), which [`crate::AvatarPlugin`] registers, and
+/// with a plain [`StandardMaterial`] added to the world's store where it does
+/// not. `materials` cannot say which, so the skin's material goes in through a
+/// command queued right behind its mesh (see [`crate::skin_material`]); it
+/// lands in the same command flush as the mesh. Every other kind is added to
+/// `materials` here, as it always was.
 #[expect(
     clippy::too_many_arguments,
     reason = "four asset stores and a body; splitting them would only hide them"
@@ -331,7 +340,26 @@ pub fn spawn_avatar(
     let lod = HairLod::default();
     let mut hair = None;
     for drawn in avatar.meshes.iter().chain(&eyes) {
-        let material = materials.add(material_for(drawn.kind, &atlas, cloth.as_ref()));
+        let base = material_for(drawn.kind, &atlas, cloth.as_ref());
+        if drawn.kind == MeshKind::Skin {
+            // The skin's material is the world's to choose (#64): see above.
+            let mesh = commands
+                .spawn((
+                    Mesh3d(meshes.add(mesh_of(drawn))),
+                    Transform::default(),
+                    skin.clone(),
+                    ChildOf(root),
+                ))
+                .id();
+            // A warning rather than Bevy's default handler if the mesh is
+            // gone by the time it runs, which only a hook or an observer
+            // despawning it inside the same flush could make happen.
+            commands
+                .entity(mesh)
+                .queue_handled(skin_material::install(base), bevy::ecs::error::warn);
+            continue;
+        }
+        let material = materials.add(base);
         let mesh = commands
             .spawn((
                 Mesh3d(meshes.add(mesh_of(drawn))),
@@ -455,6 +483,28 @@ const STRAND_MASK: Handle<Image> = uuid_handle!("5d0a3c1e-8f47-4b2a-9e6d-7c3f1a9
 /// instruments draw the same locks.
 const STRAND_CUT: f32 = 0.5;
 
+/// Skin's reflectance: an F0 of 2.8%, against the 4% of Bevy's default 0.5
+/// (#64).
+///
+/// **Filament's value for skin.** Filament's PBR document gives skin an F0
+/// of 2.8%, and its reflectance parameter maps to F0 the way Bevy's does,
+/// `0.16 * reflectance^2` (`bevy_pbr` `render/pbr_functions.wesl` 277-280), so
+/// 2.8% is 0.42 here. It is the figure the skin texturing research settled
+/// on (claude-hub `reports/Baked light in humanoid avatar textures.md`, its
+/// channel plan), adopted by the owner for engine milestone #24, step 5.
+/// Bevy's default is a generic dielectric's 4%, 1.4 times the highlight.
+///
+/// **Not lower, because of where Bevy draws a line.** Under an F0 of 2% Bevy
+/// treats the reflectance as pre-baked specular occlusion and lowers the
+/// Fresnel term's grazing value with it (`render/pbr_lighting.wesl`
+/// 319-323), which is how the hair's 0.25 in `material_for` quiets a card's
+/// edge. 0.42 keeps skin's own grazing sheen whole, and leaves the cavities
+/// to the skin material's occlusion, which takes F0 below that line only
+/// where the engine baked a texel more than about 28% occluded
+/// ([`crate::skin_material`]). Uniform until a specular map fits WebGL2's
+/// texture budget.
+const SKIN_REFLECTANCE: f32 = 0.42;
+
 /// The three textures one painted atlas uploads as: the skin's, and the
 /// cloth's when an outfit wears a texture.
 struct AtlasMaps {
@@ -470,6 +520,12 @@ struct AtlasMaps {
 /// comparison. Skin takes the painted atlas; everything else carries its colour
 /// on its vertices, which is what lets a head of hair be one draw and still
 /// have a shade per lock.
+///
+/// **What this returns for skin is the base of the skin's material**, not
+/// necessarily the material it is drawn with (#64): [`spawn_avatar`] wraps it
+/// in a [`SkinMaterial`](crate::SkinMaterial) where the app registered one,
+/// which adds specular occlusion from the very occlusion texture bound here.
+/// Every field below holds on both paths.
 ///
 /// **Hair is the one kind drawn from both sides, and that is the engine's
 /// contract rather than an opinion here** (#46). The engine builds a lock as a
@@ -511,7 +567,9 @@ fn material_for(kind: MeshKind, atlas: &AtlasMaps, cloth: Option<&AtlasMaps>) ->
         // 1.0, not a taste: Bevy MULTIPLIES the factor into the roughness
         // texture, so anything less darkens every texel of the finish the
         // engine painted. The per-texel values live in the ORM map (#22).
-        (MeshKind::Skin, _) => (1.0, plain.reflectance, 0.0),
+        // The reflectance is skin's own, not Bevy's default: see
+        // `SKIN_REFLECTANCE`.
+        (MeshKind::Skin, _) => (1.0, SKIN_REFLECTANCE, 0.0),
         // **Roughness is the software renderer's own hair finish** (#46).
         // 0.35 had no provenance and put a plastic stripe on every flat card.
         // On a sheet of nine heads each turned through five views, 0.35 read
@@ -1270,6 +1328,178 @@ mod tests {
             let masked = material.base_color_texture.as_ref() == Some(&STRAND_MASK);
             assert_eq!(masked, cards, "{kind:?} samples the strand mask: {masked}");
         }
+    }
+
+    /// The skin meshes a fresh body in `app` draws, counted from the engine's
+    /// own list: the body and the eyelids, which are skin too.
+    fn skin_meshes(app: &App, root: Entity) -> usize {
+        app.world()
+            .get::<AvatarBody>(root)
+            .expect("built")
+            .avatar
+            .drawn(0.0)
+            .iter()
+            .filter(|mesh| mesh.kind == MeshKind::Skin)
+            .count()
+    }
+
+    /// Every material a body is drawn with, both kinds of handle resolved:
+    /// the plain ones, and the bases of the skin's.
+    fn drawn_materials(app: &mut App) -> (Vec<StandardMaterial>, Vec<StandardMaterial>) {
+        let mut plain = app.world_mut().query::<&MeshMaterial3d<StandardMaterial>>();
+        let plain: Vec<_> = plain.iter(app.world()).map(|m| m.0.clone()).collect();
+        let mut skins = app
+            .world_mut()
+            .query::<&MeshMaterial3d<crate::SkinMaterial>>();
+        let skins: Vec<_> = skins.iter(app.world()).map(|m| m.0.clone()).collect();
+        let world = app.world();
+        let plain = plain
+            .iter()
+            .map(|handle| {
+                world
+                    .resource::<Assets<StandardMaterial>>()
+                    .get(handle)
+                    .expect("a plain material is in its store")
+                    .clone()
+            })
+            .collect();
+        let skins = skins
+            .iter()
+            .map(|handle| {
+                world
+                    .resource::<Assets<crate::SkinMaterial>>()
+                    .get(handle)
+                    .expect("a skin material is in its store")
+                    .base
+                    .clone()
+            })
+            .collect();
+        (plain, skins)
+    }
+
+    /// Whether a material samples a painted atlas: the skin's own, here,
+    /// since the default record wears no textured garment.
+    fn samples_the_atlas(material: &StandardMaterial) -> bool {
+        material
+            .base_color_texture
+            .as_ref()
+            .is_some_and(|texture| *texture != STRAND_MASK)
+    }
+
+    #[test]
+    fn the_skin_takes_the_skin_material_where_the_world_has_its_store() {
+        // #64. Where the app registered `SkinMaterial`, every skin mesh is
+        // drawn with one and no skin mesh with a plain material; every other
+        // kind is drawn exactly as before, with a plain material each. The
+        // control below is the same body in a world without the store.
+        let mut app = app();
+        app.init_asset::<crate::SkinMaterial>();
+        let root = spawn(&mut app);
+        let skin = skin_meshes(&app, root);
+        assert!(skin > 0, "a body drew no skin");
+        let (plain, skins) = drawn_materials(&mut app);
+        assert_eq!(skins.len(), skin, "skin meshes on the skin material");
+        assert!(
+            skins.iter().all(samples_the_atlas),
+            "a skin material's base does not sample the atlas"
+        );
+        assert!(
+            !plain.iter().any(samples_the_atlas),
+            "a skin mesh kept a plain material"
+        );
+        let budget = app
+            .world()
+            .get::<AvatarBody>(root)
+            .expect("built")
+            .avatar
+            .budget
+            .meshes;
+        assert_eq!(
+            plain.len() + skins.len(),
+            budget + 1,
+            "every mesh and the far hair tier, one material each"
+        );
+        let mut both = app.world_mut().query_filtered::<(), (
+            With<MeshMaterial3d<StandardMaterial>>,
+            With<MeshMaterial3d<crate::SkinMaterial>>,
+        )>();
+        assert_eq!(
+            both.iter(app.world()).count(),
+            0,
+            "a mesh with two materials"
+        );
+        // Hair, cloth and eyes as before: the hair still cut out of the strand
+        // mask from both sides, and nothing else.
+        let hair = plain
+            .iter()
+            .filter(|m| m.base_color_texture.as_ref() == Some(&STRAND_MASK))
+            .count();
+        assert_eq!(hair, 2, "the near and far hair share one plain material");
+        assert!(
+            plain
+                .iter()
+                .all(|m| m.double_sided == (m.base_color_texture.as_ref() == Some(&STRAND_MASK)))
+        );
+    }
+
+    #[test]
+    fn without_the_store_the_skin_is_drawn_as_it_always_was() {
+        // The fallback (#64): a world with no `Assets<SkinMaterial>`, which is
+        // every app built without the plugin, draws every mesh with a plain
+        // material, the skin's included - the entity tree before #64.
+        let mut app = app();
+        let root = spawn(&mut app);
+        let skin = skin_meshes(&app, root);
+        assert!(
+            !app.world()
+                .contains_resource::<Assets<crate::SkinMaterial>>()
+        );
+        let (plain, skins) = drawn_materials(&mut app);
+        assert!(skins.is_empty());
+        assert_eq!(plain.iter().filter(|m| samples_the_atlas(m)).count(), skin);
+    }
+
+    #[test]
+    fn skin_reflects_at_0_42_on_both_paths_and_nothing_else_moved() {
+        // #64: Filament's skin, an F0 of 2.8%, wherever the skin is drawn
+        // from - the skin material's base or the plain fallback. The other
+        // kinds keep the reflectances they had.
+        for registered in [false, true] {
+            let mut app = app();
+            if registered {
+                app.init_asset::<crate::SkinMaterial>();
+            }
+            spawn(&mut app);
+            let (plain, skins) = drawn_materials(&mut app);
+            let skin: Vec<_> = plain
+                .iter()
+                .chain(&skins)
+                .filter(|m| samples_the_atlas(m))
+                .collect();
+            assert!(!skin.is_empty(), "registered {registered}: no skin drawn");
+            for material in skin {
+                assert!(
+                    (material.reflectance - 0.42).abs() < 1e-6,
+                    "registered {registered}: skin reflects at {}",
+                    material.reflectance
+                );
+            }
+        }
+        let maps = unmapped();
+        let plain = StandardMaterial::default().reflectance;
+        for (kind, wanted) in [
+            (MeshKind::Skin, 0.42),
+            (MeshKind::Hair, 0.25),
+            (MeshKind::Cloth, plain),
+            (MeshKind::Eye, plain),
+        ] {
+            let got = material_for(kind, &maps, None).reflectance;
+            assert!((got - wanted).abs() < 1e-6, "{kind:?} reflects at {got}");
+        }
+        // The F0 the number is for, by Bevy's own map (bevy_pbr
+        // `render/pbr_functions.wesl` 277-280).
+        let f0 = 0.16 * SKIN_REFLECTANCE * SKIN_REFLECTANCE;
+        assert!((f0 - 0.028).abs() < 0.0005, "skin's F0 is {f0}");
     }
 
     #[test]
