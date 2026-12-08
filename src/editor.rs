@@ -2910,16 +2910,17 @@ fn to_json(record: &AvatarRecord) -> String {
 }
 
 /// The triangle target a person is judged by: the engine's
-/// `TRIANGLE_TARGET`, 25,000 on the WebGL2 tier (symbios-avatar's
+/// `TRIANGLE_TARGET`, 26,700 on the WebGL2 tier (symbios-avatar's
 /// docs/budget.md, "The numbers and where they live").
 ///
 /// **A copy, because the engine does not export it**: it lives in the
 /// engine's `tests/budget.rs`, where the sweeps that hold every body under it
 /// are. Re-read that table when the engine moves it; it moved from 33,500
-/// when the engine's milestone #16 banked what it took off a person (#63). A
-/// winged body's is public, and read from the engine itself
-/// ([`triangle_ceiling`]).
-pub const TRIANGLE_TARGET: usize = 25_000;
+/// when the engine's milestone #16 banked what it took off a person (#63),
+/// and from 25,000 when its milestone #25 re-meshed the chin and the neck and
+/// re-tightened the target to the finished bodies (#67). A winged body's is
+/// public, and read from the engine itself ([`triangle_ceiling`]).
+pub const TRIANGLE_TARGET: usize = 26_700;
 
 /// The triangle target a beast is judged by: the engine's
 /// `BEAST_TRIANGLE_TARGET`, 29,800, a copy for [`TRIANGLE_TARGET`]'s reason.
@@ -5307,7 +5308,7 @@ mod tests {
             symbios_avatar::wing::MAX_TRIANGLES
         );
         assert_eq!(symbios_avatar::wing::MAX_TRIANGLES, 27_200);
-        assert_eq!(triangle_ceiling(&Archetype::default()), 25_000);
+        assert_eq!(triangle_ceiling(&Archetype::default()), 26_700);
         assert_eq!(
             triangle_ceiling(&Archetype::Quadruped(QuadrupedParams::default())),
             29_800
@@ -5317,7 +5318,7 @@ mod tests {
                 type_name: String::from("app.example.future"),
                 fields: serde_json::Map::new(),
             }),
-            25_000
+            26_700
         );
     }
 
