@@ -1,6 +1,6 @@
 [package]
 name = "bevy_symbios_avatar"
-version = "0.28.0"
+version = "0.29.0"
 edition = "2024"
 authors = ["Janus"]
 description = "Bevy integration for parametric avatars on atproto."
@@ -146,7 +146,14 @@ bevy = { version = "0.20", default-features = false, features = [
 # **0.24 for the Bevy 0.20 line** (engine 0.24.0): the engine took glam 0.33,
 # the maths Bevy 0.20 is built on, and glam's types are in its public API, so
 # its minor moved and this crate's moves with it. No body and no motion moved.
-symbios-avatar = "0.25"
+#
+# **0.25 and 0.26 for the jaw, the chin, the neck and the throat** (engine
+# milestones #25 and #26). Breaking for a 0.x crate both times: `HeadTraits`
+# grew the public `brawn`, `heroic` and `bulk` fields in 0.25 and `padding` in
+# 0.26, `face::shape_submental` took the head's traits, and `Skeleton` grew the
+# public `neck_before_fat` field. Nothing here builds or calls any of them; the
+# only code either bump moved is the editor's copy of the person target (#67).
+symbios-avatar = "0.26"
 
 # The first dependency beyond bevy and the engine, and it is deliberate rather
 # than accidental. Judging a body off-line is a slow loop — change a constant,
