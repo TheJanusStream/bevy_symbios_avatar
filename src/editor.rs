@@ -6,7 +6,7 @@
 //! it are the whole design:
 //!
 //! **The record, and only the record.** Every control here writes a field of an
-//! [`AvatarRecord`]. There is no slider for a skull knot, a face pass, or a
+//! [`AvatarRecord`]. There is no slider for a weight, a lock of a haircut or a
 //! relief coefficient, because none of those is in a record: a body tuned
 //! against them cannot be saved, shared, or rebuilt by anyone else, and an
 //! afternoon spent perfecting one would produce nothing anybody could hold. If
@@ -19,20 +19,20 @@
 //!
 //! ## What it costs, measured rather than assumed
 //!
-//! A rebuild is not free and cannot be hidden. On the shipped body, release,
-//! 24,398 triangles:
+//! A rebuild is not free and cannot be hidden. The best of nine builds each, in
+//! release on one core of a desktop, of the default person and of the dearest of
+//! three rolled ones:
 //!
 //! ```text
-//!   full build, atlas 1024   277.0 ms     skull measure       16.6 ms
-//!   full build, atlas  512   103.9 ms     ... and again       16.9 ms
-//!   full build, atlas  256    68.4 ms     everything else     20.9 ms
-//!   geometry only, atlas 32   54.4 ms
-//!   build_body alone           5.5 ms
+//!                 default   seed 23
+//!   atlas 1024     212 ms    337 ms
+//!   atlas  512      96 ms    132 ms
+//!   atlas  256      64 ms     78 ms
+//!   atlas   32      50 ms     53 ms
 //! ```
 //!
 //! So an axis cannot drive a rebuild per frame, and skipping the atlas is not
-//! enough on its own — two thirds of what is left is the skull being measured
-//! twice, which is the engine's own problem to solve and not this crate's.
+//! enough on its own: the body, its hair and its clothes are some 50 ms of it.
 //!
 //! What follows is [`DRAFT_ATLAS`]: while an axis is moving, rebuild at 256 as
 //! often as frames allow, which is about fourteen a second; once nothing has
@@ -81,9 +81,10 @@
 //!     changed |= editor::face_axes(ui, record);
 //!     changed |= editor::hair_axes(ui, record);
 //!     changed |= editor::outfit_axes(ui, record);
+//!     changed |= editor::extra_axes(ui, record);
 //!     if changed {
 //!         // Snaps every axis to the thousandth the wire format stores; the
-//!         // host decides when the 68–277 ms rebuild is paid for.
+//!         // host decides when a rebuild of 60 to 340 ms is paid for.
 //!         record.sanitize();
 //!     }
 //!     changed
@@ -97,6 +98,7 @@ use bevy::platform::time::Instant;
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use symbios_avatar::dress::{self, GarmentParams, GarmentTexture, SurfaceConfig};
+use symbios_avatar::extras::{self, Extra};
 use symbios_avatar::plan::kin::{Blended, Kin, Lineage};
 use symbios_avatar::plan::{
     Agouti, CURVE_RANGE, FLUTES_RANGE, FORK_RANGE, Fantasy, LENGTH_RANGE, ORNAMENT_SWATCHES,
@@ -114,7 +116,7 @@ use crate::spawn::{AvatarBody, spawn_avatar};
 
 /// Atlas side used while an axis is moving.
 ///
-/// 68 ms a rebuild against 277 at the full size. Below this the saving is 14 ms
+/// 64 ms a rebuild against 212 at the full size. Below this the saving is 14 ms
 /// and the complexion stops being a complexion, so this is where the ladder
 /// bottoms out usefully.
 pub const DRAFT_ATLAS: u32 = 256;
@@ -525,6 +527,7 @@ pub fn record_editor_panel(
                 rebuild |= face_axes(ui, &mut editor.record);
                 rebuild |= hair_axes(ui, &mut editor.record);
                 rebuild |= outfit_axes(ui, &mut editor.record);
+                rebuild |= extra_axes(ui, &mut editor.record);
                 ui.separator();
                 derived(ui, &editor.record);
                 ui.separator();
@@ -792,7 +795,7 @@ fn lock_row(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
             // A lock on what this body never rolls holds nothing (#365).
             let rolled = match category {
                 Category::Hair => anatomy.human_head() || furred,
-                Category::Outfit => anatomy.human_trunk(),
+                Category::Outfit | Category::Extras => anatomy.human_trunk(),
                 _ => true,
             };
             if !rolled {
@@ -831,7 +834,7 @@ fn lock_row(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
 
 /// The name to show a category by.
 ///
-/// Eight of them, and head shape, complexion and hair are three rather than one
+/// Ten of them, and head shape, complexion and hair are three rather than one
 /// because they are what a creator most often wants to hold apart — a face kept
 /// while its colouring is rolled.
 #[must_use]
@@ -846,6 +849,7 @@ pub fn category_name(category: Category) -> &'static str {
         Category::Hair => "hair",
         Category::Age => "age",
         Category::Outfit => "outfit",
+        Category::Extras => "extras",
     }
 }
 
@@ -1884,6 +1888,7 @@ pub fn eye_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
         changed |= explored(ui, "spacing", &mut record.eyes.spacing, 0.0, (-1.0, 1.0));
         changed |= explored(ui, "depth", &mut record.eyes.depth, 0.0, (-1.0, 1.0));
         changed |= explored(ui, "aperture", &mut record.eyes.aperture, 0.8, (0.0, 1.0));
+        changed |= explored(ui, "tilt", &mut record.eyes.tilt, 0.0, (-1.0, 1.0));
         // The iris fades inner to outer across the disc; the ring is the
         // circle around it (symbios-avatar #229).
         changed |= eye_colour(ui, "iris inner", &mut record.eyes.inner);
@@ -1893,7 +1898,12 @@ pub fn eye_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
     changed
 }
 
-/// Nose, brow, mouth and ears.
+/// The face: how it is drawn, whose it is, and every feature on it (#68).
+///
+/// **The two at the top are about the whole face.** `style` runs from a face
+/// as real as the scans it comes from, through this family's own look, to a
+/// cartoon; `likeness` is how much of the seed's own person shows, from
+/// nobody in particular to a character.
 ///
 /// Drawn only for a body whose head is a human skull (symbios-avatar #365):
 /// on any other head nothing reads these axes, and a slider that moves
@@ -1902,27 +1912,190 @@ pub fn face_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
     if !record.archetype.anatomy().human_head() {
         return false;
     }
+    let face = &mut record.face;
     let mut changed = false;
     egui::CollapsingHeader::new("face").show(ui, |ui| {
-        changed |= explored(ui, "nose", &mut record.face.nose, 0.5, (0.0, 1.0));
-        changed |= explored(
-            ui,
-            "nose width",
-            &mut record.face.nose_width,
-            0.5,
-            (0.0, 1.0),
-        );
-        changed |= explored(ui, "brow", &mut record.face.brow, 0.5, (0.0, 1.0));
-        changed |= explored(ui, "mouth", &mut record.face.mouth, 0.5, (0.0, 1.0));
-        changed |= explored(
-            ui,
-            "mouth width",
-            &mut record.face.mouth_width,
-            0.5,
-            (0.0, 1.0),
-        );
-        changed |= explored(ui, "ears", &mut record.face.ears, 0.5, (0.0, 1.0));
+        let (real, drawn) = symbios_avatar::face::STYLE_RANGE;
+        changed |= axis(ui, "style: real to drawn", &mut face.style, real..=drawn);
+        let (nobody, character) = symbios_avatar::face::LIKENESS_RANGE;
+        changed |= axis(ui, "likeness", &mut face.likeness, nobody..=character);
+        ui.separator();
+        for (name, value, middle) in [
+            ("nose", &mut face.nose, 0.5),
+            ("nose width", &mut face.nose_width, 0.5),
+            ("nose length", &mut face.nose_length, 0.0),
+            ("brow", &mut face.brow, 0.5),
+            ("brow height", &mut face.brow_height, 0.0),
+            ("cheekbones", &mut face.cheekbones, 0.0),
+            ("cheeks", &mut face.cheeks, 0.0),
+            ("mouth", &mut face.mouth, 0.5),
+            ("mouth width", &mut face.mouth_width, 0.5),
+            ("jaw", &mut face.jaw, 0.0),
+            ("chin", &mut face.chin, 0.0),
+            ("chin length", &mut face.chin_length, 0.0),
+            ("ears", &mut face.ears, 0.5),
+        ] {
+            // The older six run from nothing to all of it, the newer seven to
+            // either side of the body's own.
+            let ordinary = if middle > 0.0 {
+                (0.0, 1.0)
+            } else {
+                (-1.0, 1.0)
+            };
+            changed |= explored(ui, name, value, middle, ordinary);
+        }
     });
+    changed
+}
+
+/// What nobody is born with: horns and halos, wings and tails, scales and cat's
+/// eyes (#68, symbios-avatar #573).
+///
+/// **Built from the engine's catalogue and naming nothing itself**
+/// ([`symbios_avatar::extras::kinds`]): a kind the engine learns is offered
+/// here the day it does, with its own styles, its own sliders and its own word
+/// for what each slider does to it.
+///
+/// Drawn only for a person: a beast has its ornaments, which its own panel
+/// holds.
+pub fn extra_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
+    if !record.archetype.anatomy().human_trunk() {
+        return false;
+    }
+    let mut changed = false;
+    egui::CollapsingHeader::new("extras").show(ui, |ui| {
+        changed |= add_extra(ui, &mut record.extras);
+        let mut dropped = None;
+        for (at, piece) in record.extras.iter_mut().enumerate() {
+            ui.push_id(("extra", at), |ui| {
+                let (moved, drop) = extra_piece(ui, piece);
+                changed |= moved;
+                if drop {
+                    dropped = Some(at);
+                }
+            });
+        }
+        if let Some(at) = dropped {
+            record.extras.remove(at);
+            changed = true;
+        }
+    });
+    changed
+}
+
+/// The catalogue, one row a group and one click a piece. Whether one was put on.
+fn add_extra(ui: &mut egui::Ui, worn: &mut Vec<Extra>) -> bool {
+    // Painted rather than hovered, since a greyed button shows no hover text.
+    if worn.len() >= extras::MOST {
+        ui.weak(format!("{} pieces is the most a body wears", extras::MOST));
+        return false;
+    }
+    let mut picked = None;
+    let mut groups: Vec<&'static str> = Vec::new();
+    for kind in extras::kinds() {
+        if !groups.contains(&kind.group) {
+            groups.push(kind.group);
+        }
+    }
+    for group in groups {
+        ui.horizontal_wrapped(|ui| {
+            ui.small(group);
+            for kind in extras::kinds().filter(|kind| kind.group == group) {
+                if ui.small_button(format!("+ {}", kind.label)).clicked() {
+                    picked = Some(kind);
+                }
+            }
+        });
+    }
+    let Some(kind) = picked else {
+        return false;
+    };
+    let style = kind.styles.first().map_or("", |style| style.name);
+    worn.push(Extra::new(kind.name, style));
+    true
+}
+
+/// One piece a body wears: its style, its sliders and its colours. Whether it
+/// changed, and whether it is to be taken off.
+fn extra_piece(ui: &mut egui::Ui, piece: &mut Extra) -> (bool, bool) {
+    let known = extras::kinds().find(|kind| kind.name == piece.kind);
+    let style = known.and_then(|kind| kind.style(&piece.style).or(kind.styles.first()));
+    let title = match (known, style) {
+        (Some(kind), Some(style)) => format!("{}: {}", kind.label, style.label),
+        _ => format!("{} {}", piece.kind, piece.style),
+    };
+    let mut changed = false;
+    let mut drop = false;
+    // Its own id, or picking another style would rename the header and shut it.
+    egui::CollapsingHeader::new(title)
+        .id_salt("piece")
+        .default_open(true)
+        .show(ui, |ui| {
+            drop = ui.small_button("take off").clicked();
+            let (Some(kind), Some(style)) = (known, style) else {
+                // Painted, not hovered, for the reason `kept_unknown` gives.
+                ui.small(
+                    "this build cannot draw this piece; it is kept as it is unless you take it off",
+                );
+                return;
+            };
+            ui.horizontal_wrapped(|ui| {
+                for choice in kind.styles {
+                    let picked = choice.name == style.name;
+                    if ui.selectable_label(picked, choice.label).clicked() && !picked {
+                        choice.name.clone_into(&mut piece.style);
+                        changed = true;
+                    }
+                }
+            });
+            for &(slider, name) in style.sliders {
+                let (low, high) = extras::REACH;
+                changed |= axis(ui, name, piece.at_mut(slider), low..=high);
+            }
+            changed |= own_colour(ui, "colour", &mut piece.colour, style.colour);
+            changed |= own_colour(ui, "second colour", &mut piece.tip, style.tip);
+            changed |= own_glow(ui, &mut piece.glow, style.glow);
+        });
+    (changed, drop)
+}
+
+/// A colour a piece may have of its own: the style's until one is picked, and a
+/// way back to it.
+fn own_colour(
+    ui: &mut egui::Ui,
+    name: &str,
+    colour: &mut Option<[f32; 3]>,
+    designed: [f32; 3],
+) -> bool {
+    let mut changed = false;
+    ui.push_id(name, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(name);
+            let mut shown = colour.unwrap_or(designed);
+            if free_colour(ui, &mut shown) {
+                *colour = Some(shown);
+                changed = true;
+            }
+            if colour.is_some() && ui.small_button("as designed").clicked() {
+                *colour = None;
+                changed = true;
+            }
+        });
+    });
+    changed
+}
+
+/// How brightly a piece shines of itself, likewise.
+fn own_glow(ui: &mut egui::Ui, glow: &mut Option<f32>, designed: f32) -> bool {
+    let mut shown = glow.unwrap_or(designed);
+    let mut changed = axis(ui, "glow", &mut shown, 0.0..=1.0);
+    if changed {
+        *glow = Some(shown);
+    }
+    if glow.is_some() && ui.small_button("glow as designed").clicked() {
+        *glow = None;
+        changed = true;
+    }
     changed
 }
 
@@ -2188,28 +2361,21 @@ fn free_colour(ui: &mut egui::Ui, colour: &mut [f32; 3]) -> bool {
     changed
 }
 
-/// A region's styles in two families, each row behind a small label of its
-/// own: the card styles, and the helmet family (#48).
+/// Styles that share a row, behind its small label.
+type Row<S> = (&'static str, &'static [(&'static str, S)]);
+
+/// A region's styles, in rows of a kind.
 ///
 /// Picking a style hands back a fresh instance of it rather than trying to carry
 /// an axis across: a bob's fringe and a tail's height are different quantities
 /// that happen to be spelled the same way, and carrying one into the other is
 /// how a panel writes a haircut nobody asked for.
-///
-/// Two rows rather than one long one, because the families draw differently
-/// enough that a person picking one wants to know which they are in: a card
-/// style is locks with a fringe of their own, a helmet is one closed solid.
-fn families<S: Copy>(
-    ui: &mut egui::Ui,
-    current: &mut S,
-    cards: &[(&str, S)],
-    helmets: &[(&str, S)],
-) -> bool {
+fn styles<S: Copy>(ui: &mut egui::Ui, current: &mut S, rows: &[Row<S>]) -> bool {
     let mut changed = false;
-    for (family, choices) in [("cards", cards), ("helmet", helmets)] {
+    for (kind, choices) in rows {
         ui.horizontal_wrapped(|ui| {
-            ui.small(family);
-            for (name, style) in choices {
+            ui.small(*kind);
+            for (name, style) in *choices {
                 // By variant, not by value: a bob at fringe 0.8 is still the bob,
                 // and comparing whole values left it unmarked and let a click on
                 // it reset the fringe to the middle.
@@ -2252,112 +2418,140 @@ fn kept_unknown(
     }
 }
 
-/// The scalp's card styles, each at the middle of its own axis, in the engine's
-/// declaration order.
-const SCALP_CARDS: [(&str, symbios_avatar::ScalpStyle); 6] = {
+/// The scalp's styles by how long they are, which is how a person looks for a
+/// haircut, each at the middle of its own axis.
+const SCALP_STYLES: [Row<symbios_avatar::ScalpStyle>; 4] = {
     use symbios_avatar::ScalpStyle as S;
     [
-        ("none", S::None),
-        ("crop", S::Crop),
-        ("bob", S::Bob { fringe: 0.5 }),
-        ("long", S::Long { weight: 0.5 }),
-        ("tied", S::TiedBack { tail: 0.5 }),
-        ("curly", S::Curly { curl: 0.5 }),
+        (
+            "short",
+            &[
+                ("none", S::None),
+                ("crop", S::Crop),
+                ("pixie", S::Pixie),
+                ("side part", S::SidePart),
+                ("undercut", S::Undercut),
+                ("slick back", S::SlickBack { volume: 0.5 }),
+                ("cap", S::Cap { fringe: 0.5 }),
+                ("crest", S::Crest { height: 0.5 }),
+                ("coily", S::Coily),
+                ("cornrows", S::Braids { rows: 0.5 }),
+            ],
+        ),
+        (
+            "middling",
+            &[
+                ("tousled", S::Tousled),
+                ("bob", S::Bob { fringe: 0.5 }),
+                ("bell", S::Bell { length: 0.5 }),
+                ("curly", S::Curly { curl: 0.5 }),
+                ("afro", S::Afro { size: 0.5 }),
+                ("tucked", S::Tucked),
+            ],
+        ),
+        (
+            "long",
+            &[
+                ("long", S::Long { weight: 0.5 }),
+                ("full fringe", S::Fringe),
+                ("locs", S::Locs),
+            ],
+        ),
+        (
+            "tied",
+            &[
+                ("tail", S::TiedBack { tail: 0.5 }),
+                ("bun", S::Bun { height: 0.5 }),
+                ("top knot", S::TopKnot),
+            ],
+        ),
     ]
 };
 
-/// The scalp's helmet family (engine 0.9, #48): closed solids rather than cards.
-const SCALP_HELMETS: [(&str, symbios_avatar::ScalpStyle); 7] = {
-    use symbios_avatar::ScalpStyle as S;
-    [
-        ("cap", S::Cap { fringe: 0.5 }),
-        ("slick back", S::SlickBack { volume: 0.5 }),
-        ("bell", S::Bell { length: 0.5 }),
-        ("bun", S::Bun { height: 0.5 }),
-        ("crest", S::Crest { height: 0.5 }),
-        ("afro", S::Afro { size: 0.5 }),
-        ("braids", S::Braids { rows: 0.5 }),
-    ]
-};
-
-/// The brows' card styles.
-const BROW_CARDS: [(&str, symbios_avatar::BrowStyle); 3] = {
+/// The brows' styles.
+const BROW_STYLES: [Row<symbios_avatar::BrowStyle>; 1] = {
     use symbios_avatar::BrowStyle as S;
-    [
-        ("none", S::None),
-        ("natural", S::Natural),
-        ("thick", S::Thick),
-    ]
+    [(
+        "style",
+        &[
+            ("none", S::None),
+            ("natural", S::Natural),
+            ("thick", S::Thick),
+            ("sculpted", S::Sculpted),
+        ],
+    )]
 };
 
-/// The brows' sculpted style.
-const BROW_HELMETS: [(&str, symbios_avatar::BrowStyle); 1] =
-    [("sculpted", symbios_avatar::BrowStyle::Sculpted)];
-
-/// The upper lip's card styles.
-const MOUSTACHE_CARDS: [(&str, symbios_avatar::MoustacheStyle); 4] = {
+/// The upper lip's styles.
+const MOUSTACHE_STYLES: [Row<symbios_avatar::MoustacheStyle>; 1] = {
     use symbios_avatar::MoustacheStyle as S;
-    [
-        ("none", S::None),
-        ("chevron", S::Chevron),
-        ("handlebar", S::Handlebar { sweep: 0.5 }),
-        ("pencil", S::Pencil { ride: 0.5 }),
-    ]
+    [(
+        "style",
+        &[
+            ("none", S::None),
+            ("chevron", S::Chevron),
+            ("handlebar", S::Handlebar { sweep: 0.5 }),
+            ("pencil", S::Pencil { ride: 0.5 }),
+            ("sculpted", S::Sculpted { flare: 0.5 }),
+        ],
+    )]
 };
 
-/// The upper lip's sculpted style.
-const MOUSTACHE_HELMETS: [(&str, symbios_avatar::MoustacheStyle); 1] = [(
-    "sculpted",
-    symbios_avatar::MoustacheStyle::Sculpted { flare: 0.5 },
-)];
-
-/// The chin's card styles.
-const CHIN_CARDS: [(&str, symbios_avatar::ChinStyle); 4] = {
+/// The chin's styles.
+const CHIN_STYLES: [Row<symbios_avatar::ChinStyle>; 1] = {
     use symbios_avatar::ChinStyle as S;
-    [
-        ("none", S::None),
-        ("goatee", S::Goatee { point: 0.5 }),
-        ("full", S::Full),
-        ("braided", S::Braided { twist: 0.5 }),
-    ]
+    [(
+        "style",
+        &[
+            ("none", S::None),
+            ("goatee", S::Goatee { point: 0.5 }),
+            ("full", S::Full),
+            ("braided", S::Braided { twist: 0.5 }),
+            ("sculpted", S::Sculpted { length: 0.5 }),
+        ],
+    )]
 };
 
-/// The chin's sculpted style.
-const CHIN_HELMETS: [(&str, symbios_avatar::ChinStyle); 1] = [(
-    "sculpted",
-    symbios_avatar::ChinStyle::Sculpted { length: 0.5 },
-)];
-
-/// The jaw flanks' card styles.
-const FLANK_CARDS: [(&str, symbios_avatar::FlankStyle); 3] = {
+/// The jaw flanks' styles.
+const FLANK_STYLES: [Row<symbios_avatar::FlankStyle>; 1] = {
     use symbios_avatar::FlankStyle as S;
-    [
-        ("none", S::None),
-        ("sideburns", S::Sideburns { drop: 0.5 }),
-        ("full connect", S::FullConnect { reach: 0.5 }),
-    ]
+    [(
+        "style",
+        &[
+            ("none", S::None),
+            ("sideburns", S::Sideburns { drop: 0.5 }),
+            ("full connect", S::FullConnect { reach: 0.5 }),
+            ("sculpted", S::Sculpted),
+        ],
+    )]
 };
-
-/// The jaw flanks' sculpted style.
-const FLANK_HELMETS: [(&str, symbios_avatar::FlankStyle); 1] =
-    [("sculpted", symbios_avatar::FlankStyle::Sculpted)];
 
 /// The scalp's catalogue, and whichever axis the picked style carries.
 fn scalp_style(ui: &mut egui::Ui, style: &mut symbios_avatar::ScalpStyle) -> bool {
     use symbios_avatar::ScalpStyle as S;
-    let mut changed = families(ui, style, &SCALP_CARDS, &SCALP_HELMETS);
+    let mut changed = styles(ui, style, &SCALP_STYLES);
     // Matched rather than looked up, because the axis's NAME is part of the
     // style: "fringe" and "tail" mean different things and a panel that called
     // both of them "axis" would be a panel nobody can use.
     changed |= match style {
-        S::None | S::Crop => false,
+        S::None
+        | S::Crop
+        | S::Tucked
+        | S::Tousled
+        | S::SidePart
+        | S::Locs
+        | S::Pixie
+        | S::Undercut
+        | S::Coily
+        | S::Fringe
+        | S::TopKnot => false,
         S::Bob { fringe } => axis(ui, "fringe", fringe, 0.0..=1.0),
         S::Long { weight } => axis(ui, "back weight", weight, 0.0..=1.0),
         S::TiedBack { tail } => axis(ui, "tail height", tail, 0.0..=1.0),
         S::Curly { curl } => axis(ui, "curl", curl, 0.0..=1.0),
-        // The helmet family's axes, each named for what it moves rather than
-        // for its field: "length" is already the cut's slider just below, and a
-        // bell's is where the hem falls.
+        // Each named for what it moves rather than for its field: "length" is
+        // already the cut's slider just below, and a bell's is where the hem
+        // falls.
         S::Cap { fringe } => axis(ui, "fringe notch", fringe, 0.0..=1.0),
         S::SlickBack { volume } => axis(ui, "volume", volume, 0.0..=1.0),
         S::Bell { length } => axis(ui, "hem length", length, 0.0..=1.0),
@@ -2371,13 +2565,13 @@ fn scalp_style(ui: &mut egui::Ui, style: &mut symbios_avatar::ScalpStyle) -> boo
 
 /// The brows' catalogue, which carries no axis of its own.
 fn brow_style(ui: &mut egui::Ui, style: &mut symbios_avatar::BrowStyle) -> bool {
-    families(ui, style, &BROW_CARDS, &BROW_HELMETS)
+    styles(ui, style, &BROW_STYLES)
 }
 
 /// The upper lip's catalogue.
 fn moustache_style(ui: &mut egui::Ui, style: &mut symbios_avatar::MoustacheStyle) -> bool {
     use symbios_avatar::MoustacheStyle as S;
-    let mut changed = families(ui, style, &MOUSTACHE_CARDS, &MOUSTACHE_HELMETS);
+    let mut changed = styles(ui, style, &MOUSTACHE_STYLES);
     changed |= match style {
         S::None | S::Chevron => false,
         S::Handlebar { sweep } => axis(ui, "sweep", sweep, 0.0..=1.0),
@@ -2390,7 +2584,7 @@ fn moustache_style(ui: &mut egui::Ui, style: &mut symbios_avatar::MoustacheStyle
 /// The chin's catalogue.
 fn chin_style(ui: &mut egui::Ui, style: &mut symbios_avatar::ChinStyle) -> bool {
     use symbios_avatar::ChinStyle as S;
-    let mut changed = families(ui, style, &CHIN_CARDS, &CHIN_HELMETS);
+    let mut changed = styles(ui, style, &CHIN_STYLES);
     changed |= match style {
         S::None | S::Full => false,
         S::Goatee { point } => axis(ui, "point", point, 0.0..=1.0),
@@ -2404,7 +2598,7 @@ fn chin_style(ui: &mut egui::Ui, style: &mut symbios_avatar::ChinStyle) -> bool 
 /// The jaw flanks' catalogue.
 fn flank_style(ui: &mut egui::Ui, style: &mut symbios_avatar::FlankStyle) -> bool {
     use symbios_avatar::FlankStyle as S;
-    let mut changed = families(ui, style, &FLANK_CARDS, &FLANK_HELMETS);
+    let mut changed = styles(ui, style, &FLANK_STYLES);
     changed |= match style {
         S::None | S::Sculpted => false,
         S::Sideburns { drop } => axis(ui, "drop", drop, 0.0..=1.0),
@@ -2413,8 +2607,9 @@ fn flank_style(ui: &mut egui::Ui, style: &mut symbios_avatar::FlankStyle) -> boo
     changed
 }
 
-/// What the body is wearing: a top and a pair of trousers, each a colour, a
-/// length and optionally a texture (symbios-avatar #354).
+/// What the body is wearing: a top, what goes over it, trousers and shoes, each
+/// a style, its colours, a length and optionally a texture (symbios-avatar
+/// #354, #568).
 ///
 /// One nested header per garment, the hair section's shape and for its
 /// reason: a texture's own panel is a dozen controls, and two of them open at
@@ -2426,29 +2621,39 @@ pub fn outfit_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
     if !record.archetype.anatomy().human_trunk() {
         return false;
     }
+    let outfit = &mut record.outfit;
     let mut changed = false;
     egui::CollapsingHeader::new("outfit").show(ui, |ui| {
-        changed |= zone(ui, "top", |ui| {
-            garment(
-                ui,
+        let slots: [(&str, &mut GarmentParams, &[&str], Option<Lengths>); 4] = [
+            (
                 "top",
-                &mut record.outfit.top,
-                dress::SLEEVE_RANGE,
-                &SLEEVE_PRESETS,
-            )
-        });
-        changed |= zone(ui, "trousers", |ui| {
-            garment(
-                ui,
+                &mut outfit.top,
+                &dress::TOPS,
+                Some((dress::SLEEVE_RANGE, &SLEEVE_PRESETS)),
+            ),
+            (
+                "over it",
+                &mut outfit.over,
+                &dress::OVERS,
+                Some((dress::OVER_RANGE, &[])),
+            ),
+            (
                 "trousers",
-                &mut record.outfit.trousers,
-                dress::TROUSER_RANGE,
-                &LEG_PRESETS,
-            )
-        });
+                &mut outfit.trousers,
+                &dress::TROUSERS,
+                Some((dress::TROUSER_RANGE, &LEG_PRESETS)),
+            ),
+            ("shoes", &mut outfit.shoes, &dress::SHOES, None),
+        ];
+        for (name, worn, choices, lengths) in slots {
+            changed |= zone(ui, name, |ui| garment(ui, name, worn, choices, lengths));
+        }
     });
     changed
 }
+
+/// How far a garment may run, and the lengths that have names of their own.
+type Lengths = ((f32, f32), &'static [(&'static str, f32)]);
 
 /// A top's lengths with names of their own, offered as buttons beside the
 /// slider: the old cuts (symbios-avatar #356) and the two between them a
@@ -2469,33 +2674,63 @@ const LEG_PRESETS: [(&str, f32); 4] = [
     ("ankle", 1.0),
 ];
 
-/// One garment: its colour, its length, and what it is made of.
+/// One garment: which it is, its colours, its length, and what it is made of.
 ///
 /// **The length is a share of the limb, and the slider says so**: `0.5` is the
 /// elbow or the knee on every body, whatever its proportions, and the hem lands
 /// where the value says rather than on the nearest ring of faces (#356). The
 /// named lengths beside it are the ones a person asks for by name.
+///
+/// A slot set to `none` shows nothing else: there is nothing to dye.
 fn garment(
     ui: &mut egui::Ui,
     id: &str,
     worn: &mut GarmentParams,
-    range: (f32, f32),
-    presets: &[(&str, f32)],
+    choices: &[&str],
+    lengths: Option<Lengths>,
 ) -> bool {
-    let mut changed = garment_colour(ui, "colour", &mut worn.colour);
+    let mut changed = false;
     ui.horizontal_wrapped(|ui| {
-        ui.small("length");
-        for &(name, length) in presets {
-            // Against a thousandth, which is the grid the record holds a length
-            // on: a preset the slider has landed on exactly is that preset.
-            let picked = (worn.length - length).abs() < 5e-4;
+        ui.small("style");
+        for &name in choices {
+            let picked = worn.style == name;
             if ui.selectable_label(picked, name).clicked() && !picked {
-                worn.length = length;
+                name.clone_into(&mut worn.style);
                 changed = true;
             }
         }
     });
-    changed |= axis(ui, "length", &mut worn.length, range.0..=range.1);
+    if !choices.contains(&worn.style.as_str()) {
+        // Painted, not hovered, for the reason `kept_unknown` gives.
+        ui.small(format!(
+            "this record wears a garment this build cannot draw ({}); it is kept as it is unless \
+             you pick another here, and drawn as {} until then",
+            worn.style, choices[0]
+        ));
+    }
+    if worn.style == dress::NONE {
+        return changed;
+    }
+    changed |= garment_colour(ui, "colour", &mut worn.colour);
+    changed |= own_colour(ui, "second colour", &mut worn.accent, worn.colour);
+    if let Some((range, presets)) = lengths {
+        if !presets.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.small("length");
+                for &(name, length) in presets {
+                    // Against a thousandth, which is the grid the record holds a
+                    // length on: a preset the slider has landed on exactly is
+                    // that preset.
+                    let picked = (worn.length - length).abs() < 5e-4;
+                    if ui.selectable_label(picked, name).clicked() && !picked {
+                        worn.length = length;
+                        changed = true;
+                    }
+                }
+            });
+        }
+        changed |= axis(ui, "length", &mut worn.length, range.0..=range.1);
+    }
     changed |= garment_texture(ui, id, &mut worn.texture);
     changed
 }
@@ -2606,12 +2841,26 @@ fn garment_texture(ui: &mut egui::Ui, id: &str, texture: &mut Option<GarmentText
             &mut config,
             egui::Id::new(("garment surface", id)),
         );
-        if writeback && let Some(surface) = surface_config(&config) {
-            worn.surface = surface;
-            changed = true;
-        }
+        changed |= writeback && write_back(&mut worn.surface, &config);
     }
     changed
+}
+
+/// Takes what the texture crate's panel wrote as the surface worn, and says
+/// whether that is another surface.
+///
+/// **Compared, not trusted** (#62). A colour picker held open reports a change
+/// on every frame and hands back the round trip of its own colour, 0.92 as
+/// `0.920_000_08`, which parses to the surface it was. A host that rebuilt on
+/// the report rebuilt for as long as somebody looked at the picker.
+fn write_back(surface: &mut SurfaceConfig, config: &bevy_symbios_texture::TextureConfig) -> bool {
+    match surface_config(config) {
+        Some(written) if written != *surface => {
+            *surface = written;
+            true
+        }
+        _ => false,
+    }
 }
 
 /// A garment's surface as the texture crate's own tagged config, for its
@@ -3211,48 +3460,67 @@ mod tests {
             ("eye spacing", record.eyes.spacing),
             ("eye depth", record.eyes.depth),
             ("eye aperture", record.eyes.aperture),
+            ("eye tilt", record.eyes.tilt),
+            ("face style", record.face.style),
+            ("face likeness", record.face.likeness),
+            ("nose length", record.face.nose_length),
+            ("brow height", record.face.brow_height),
+            ("jaw", record.face.jaw),
+            ("chin", record.face.chin),
+            ("chin length", record.face.chin_length),
+            ("cheekbones", record.face.cheekbones),
+            ("cheeks", record.face.cheeks),
             ("nose", record.face.nose),
             ("nose width", record.face.nose_width),
             ("brow", record.face.brow),
             ("mouth", record.face.mouth),
             ("mouth width", record.face.mouth_width),
             ("ears", record.face.ears),
-            // The outfit (symbios-avatar #354): two garments of a colour and a
-            // length, where there were four hue and shade axes.
-            ("top red", record.outfit.top.colour[0]),
-            ("top green", record.outfit.top.colour[1]),
-            ("top blue", record.outfit.top.colour[2]),
-            ("top length", record.outfit.top.length),
-            ("trousers red", record.outfit.trousers.colour[0]),
-            ("trousers green", record.outfit.trousers.colour[1]),
-            ("trousers blue", record.outfit.trousers.colour[2]),
-            ("trousers length", record.outfit.trousers.length),
         ]);
-        // A texture's own two axes, where a garment wears one. Its surface's
-        // config rides the wire in ten-thousandths rather than thousandths,
-        // so it is not an axis here; the whole-record equality in the round
-        // trip below is what covers it.
-        for (name, garment) in [
-            ("top", &record.outfit.top),
-            ("trousers", &record.outfit.trousers),
-        ] {
+        let named = |of: &str, what: &str| -> &'static str {
+            Box::leak(format!("{of} {what}").into_boxed_str())
+        };
+        let mut colour = |of: &str, what: &str, colour: Option<[f32; 3]>| {
+            for (channel, share) in ["red", "green", "blue"].iter().zip(colour.iter().flatten()) {
+                out.push((named(of, &format!("{what} {channel}")), *share));
+            }
+        };
+        // The outfit (symbios-avatar #354, #568): four garments of a colour,
+        // a second one if somebody chose it, and a length but for the shoes'.
+        let outfit = &record.outfit;
+        let slots = [
+            ("top", &outfit.top),
+            ("over", &outfit.over),
+            ("trousers", &outfit.trousers),
+            ("shoes", &outfit.shoes),
+        ];
+        for (name, garment) in slots {
+            colour(name, "colour", Some(garment.colour));
+            colour(name, "accent", garment.accent);
+        }
+        // What nobody is born with (#573): nine sliders a piece, its colours
+        // and its glow where they are its own.
+        for piece in &record.extras {
+            colour(&piece.kind, "colour", piece.colour);
+            colour(&piece.kind, "tip", piece.tip);
+        }
+        for piece in &record.extras {
+            for slider in symbios_avatar::extras::Slider::ALL {
+                out.push((named(&piece.kind, &format!("{slider:?}")), piece.at(slider)));
+            }
+            out.extend(piece.glow.map(|glow| (named(&piece.kind, "glow"), glow)));
+        }
+        for (name, garment) in slots {
+            if name != "shoes" {
+                out.push((named(name, "length"), garment.length));
+            }
+            // A texture's own two axes, where a garment wears one. Its surface's
+            // config rides the wire in ten-thousandths rather than thousandths,
+            // so it is not an axis here; the whole-record equality in the round
+            // trip below is what covers it.
             if let Some(texture) = &garment.texture {
-                out.push((
-                    if name == "top" {
-                        "top tiles"
-                    } else {
-                        "trousers tiles"
-                    },
-                    texture.scale,
-                ));
-                out.push((
-                    if name == "top" {
-                        "top turn"
-                    } else {
-                        "trousers turn"
-                    },
-                    texture.rotation,
-                ));
+                out.push((named(name, "tiles"), texture.scale));
+                out.push((named(name, "turn"), texture.rotation));
             }
         }
         // **Five regions of the same shape, pushed rather than listed**
@@ -3505,6 +3773,16 @@ mod tests {
         record.eyes.spacing = -0.246_81;
         record.eyes.depth = 0.135_79;
         record.eyes.aperture = 0.864_20;
+        record.eyes.tilt = -0.753_19;
+        record.face.style = -0.319_64;
+        record.face.likeness = 1.234_56;
+        record.face.nose_length = 2.618_03;
+        record.face.brow_height = -1.442_25;
+        record.face.jaw = 1.732_05;
+        record.face.chin = -2.236_07;
+        record.face.chin_length = 0.577_21;
+        record.face.cheekbones = -0.915_97;
+        record.face.cheeks = 1.202_06;
         record.face.nose = 0.192_83;
         record.face.nose_width = 0.418_27;
         record.face.brow = 0.746_51;
@@ -3514,6 +3792,10 @@ mod tests {
         fiddle_hair(&mut record);
         record.outfit.top.colour = [0.151_51, 0.626_26, 0.373_73];
         record.outfit.top.length = 0.848_48;
+        record.outfit.top.accent = Some([0.717_17, 0.161_80, 0.313_13]);
+        record.outfit.over.colour = [0.262_62, 0.838_38, 0.515_15];
+        record.outfit.over.length = 0.393_93;
+        record.outfit.shoes.colour = [0.727_27, 0.181_81, 0.949_49];
         record.outfit.trousers.colour = [0.919_19, 0.050_50, 0.444_44];
         record.outfit.trousers.length = 0.666_66;
         record.outfit.top.texture = Some(GarmentTexture {
@@ -3521,6 +3803,14 @@ mod tests {
             scale: 3.333_33,
             rotation: 12.345_67,
         });
+        let mut horns = symbios_avatar::Extra::new("horns", "devil");
+        for (at, slider) in (0u8..).zip(symbios_avatar::extras::Slider::ALL) {
+            *horns.at_mut(slider) = 0.123_45 * f32::from(at) - 0.543_21;
+        }
+        horns.colour = Some([0.414_14, 0.090_90, 0.131_31]);
+        horns.tip = Some([0.979_79, 0.858_58, 0.636_36]);
+        horns.glow = Some(0.252_52);
+        record.extras = vec![horns];
         record
     }
 
@@ -3609,10 +3899,16 @@ mod tests {
         // shade axes became two garments of an sRGB colour and a length, eight
         // axes, and a garment wearing a texture carries two more — its tiles
         // and its turn — which `fiddled` gives the top.
+        //
+        // **126 -> 162** (#68, for the engine's new people): ten more on a face
+        // and its eyes, two more garments' worth and a second colour, seven;
+        // and what is worn by nobody by birth, sixteen for a piece with colours
+        // and a glow of its own, whose nine sliders the engine's catalogue
+        // names. Three of the outfit's belong to the accent `fiddled` chose.
         let record = fiddled();
         let listed = axes(&record).len();
         assert_eq!(
-            listed, 126,
+            listed, 162,
             "the panel's coverage list names {listed} axes; if a record field \
              was added or removed, add it to `axes` and `fiddled` and correct \
              this count"
@@ -3765,48 +4061,44 @@ mod tests {
         );
     }
 
-    /// The wire names a region's two picker rows offer, cards then helmets:
-    /// what the engine's `NAMES` lists. A macro because the styles are five
-    /// types and this crate names serde only through `serde_json`.
+    /// The wire names a region's picker rows offer, sorted. A macro because the
+    /// styles are five types and this crate names serde only through
+    /// `serde_json`.
     macro_rules! offered {
-        ($cards:expr, $helmets:expr) => {
-            $cards
+        ($rows:expr) => {{
+            let mut names: Vec<String> = $rows
                 .iter()
-                .chain(&$helmets)
+                .flat_map(|(_, choices)| choices.iter())
                 .map(|(_, style)| {
                     serde_json::to_value(style).expect("a style serialises")["name"]
                         .as_str()
                         .expect("a style is tagged by name")
                         .to_owned()
                 })
-                .collect::<Vec<String>>()
-        };
+                .collect();
+            names.sort();
+            names
+        }};
     }
 
     #[test]
-    fn every_style_the_engine_names_has_a_picker_in_its_order() {
+    fn every_style_the_engine_names_has_a_picker() {
         // #48, and the standing rule that every engine schema change carries an
-        // editor slice. Engine 0.9 added seven helmet scalp styles and a
-        // sculpted style to each facial region; a name missing here is a style
-        // nobody can pick, which reads exactly like one that does not exist.
-        // Held to the engine's own NAMES - every name it writes, in declaration
-        // order - so the next name it adds fails this until a row offers it.
+        // editor slice: a name missing here is a style nobody can pick, which
+        // reads exactly like one that does not exist. Held to the engine's own
+        // NAMES - every name it writes - so the next one it adds fails this
+        // until a row offers it, and once.
         use symbios_avatar::{BrowStyle, ChinStyle, FlankStyle, MoustacheStyle, ScalpStyle};
-        let expect = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
-        assert_eq!(
-            offered!(SCALP_CARDS, SCALP_HELMETS),
-            expect(ScalpStyle::NAMES)
-        );
-        assert_eq!(offered!(BROW_CARDS, BROW_HELMETS), expect(BrowStyle::NAMES));
-        assert_eq!(
-            offered!(MOUSTACHE_CARDS, MOUSTACHE_HELMETS),
-            expect(MoustacheStyle::NAMES)
-        );
-        assert_eq!(offered!(CHIN_CARDS, CHIN_HELMETS), expect(ChinStyle::NAMES));
-        assert_eq!(
-            offered!(FLANK_CARDS, FLANK_HELMETS),
-            expect(FlankStyle::NAMES)
-        );
+        let expect = |names: &[&str]| {
+            let mut names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(offered!(SCALP_STYLES), expect(ScalpStyle::NAMES));
+        assert_eq!(offered!(BROW_STYLES), expect(BrowStyle::NAMES));
+        assert_eq!(offered!(MOUSTACHE_STYLES), expect(MoustacheStyle::NAMES));
+        assert_eq!(offered!(CHIN_STYLES), expect(ChinStyle::NAMES));
+        assert_eq!(offered!(FLANK_STYLES), expect(FlankStyle::NAMES));
     }
 
     /// The labels one frame of the record's sections shows, read through
@@ -3820,6 +4112,7 @@ mod tests {
             face_axes(ui, record);
             hair_axes(ui, record);
             outfit_axes(ui, record);
+            extra_axes(ui, record);
         })
     }
 
@@ -5544,17 +5837,16 @@ mod tests {
     fn each_picked_style_draws_the_slider_for_its_own_axis_and_no_other() {
         // The match arms in the region pickers are the one place a new
         // variant's axis becomes reachable, and nothing else checks that they
-        // are bound: a helmet whose arm returned `false` would compile, pass
+        // are bound: a style whose arm returned `false` would compile, pass
         // the wire tests, and put its axis out of reach. Drawn headless and read
         // back through AccessKit, one style at a time, with every OTHER axis
         // label as the control that the reading can tell them apart.
         use symbios_avatar::{ChinStyle, FlankStyle, MoustacheStyle, ScalpStyle};
-        let scalp: Vec<(ScalpStyle, Option<&str>)> = SCALP_CARDS
+        let scalp: Vec<(ScalpStyle, Option<&str>)> = SCALP_STYLES
             .iter()
-            .chain(&SCALP_HELMETS)
+            .flat_map(|(_, choices)| choices.iter())
             .map(|(_, style)| {
                 let axis = match style {
-                    ScalpStyle::None | ScalpStyle::Crop => None,
                     ScalpStyle::Bob { .. } => Some("fringe"),
                     ScalpStyle::Long { .. } => Some("back weight"),
                     ScalpStyle::TiedBack { .. } => Some("tail height"),
@@ -5566,6 +5858,7 @@ mod tests {
                     ScalpStyle::Crest { .. } => Some("crest height"),
                     ScalpStyle::Afro { .. } => Some("size"),
                     ScalpStyle::Braids { .. } => Some("rows"),
+                    _ => None,
                 };
                 (*style, axis)
             })
@@ -5584,8 +5877,10 @@ mod tests {
                     text.iter().any(|t| t == name)
                 );
             }
-            // And the style is marked picked: its row's label is on screen.
-            assert!(text.iter().any(|t| t == "helmet") && text.iter().any(|t| t == "cards"));
+            // And every row's label is on screen.
+            for (kind, _) in &SCALP_STYLES {
+                assert!(text.iter().any(|t| t == kind), "no {kind} row: {text:?}");
+            }
         }
 
         // The facial regions' one new axis each, and a sculpted brow and
@@ -5606,7 +5901,7 @@ mod tests {
         });
         assert!(
             !text.iter().any(|t| t == "drop" || t == "reach"),
-            "a sculpted flank drew a card style's slider: {text:?}"
+            "a sculpted flank drew another style's slider: {text:?}"
         );
     }
 
@@ -5801,6 +6096,19 @@ mod tests {
         assert!(editor.settled(), "the full body landed and nothing settled");
     }
 
+    /// Every colour a hair off, as a picker hands it back.
+    fn nudge(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Array(channels) => channels.iter_mut().for_each(|channel| {
+                if let Some(at) = channel.as_f64().filter(|at| *at > 0.0) {
+                    *channel = serde_json::Value::from(at * 1.000_000_1);
+                }
+            }),
+            serde_json::Value::Object(fields) => fields.values_mut().for_each(nudge),
+            _ => {}
+        }
+    }
+
     #[test]
     fn every_surface_crosses_to_the_texture_panel_and_back_unchanged() {
         // The texture panel is `bevy_symbios_texture`'s, and it edits that
@@ -5820,6 +6128,25 @@ mod tests {
                 .unwrap_or_else(|| panic!("{} did not come back", surface.name()));
             assert_eq!(back, surface, "{} changed across the panel", surface.name());
         }
+        // And a picker held open is no edit (#62): the colour it hands back
+        // has been through HSV and is off by the last place of a float.
+        let mut nudged = 0;
+        for mut surface in SurfaceConfig::all() {
+            let worn = surface.clone();
+            let config = texture_config(&surface).expect("a panel");
+            let before = serde_json::to_value(&config).expect("a wire form");
+            let mut wire = before.clone();
+            nudge(&mut wire);
+            let config = serde_json::from_value(wire).expect("the same panel");
+            nudged += usize::from(serde_json::to_value(&config).ok() != Some(before));
+            assert!(!write_back(&mut surface, &config), "{}", worn.name());
+            assert_eq!(surface, worn);
+        }
+        assert!(nudged > 0, "no colour was moved at all");
+        let mut fabric = SurfaceConfig::named("Fabric").expect("a fabric");
+        let other = texture_config(&SurfaceConfig::named("Ashlar").expect("a wall"));
+        assert!(write_back(&mut fabric, &other.expect("a panel")));
+        assert_eq!(fabric.name(), "Ashlar");
         // One this build cannot draw has no panel, rather than a wrong one.
         let mut unknown = serde_json::Map::new();
         unknown.insert("$type".into(), serde_json::Value::from("Tartan"));

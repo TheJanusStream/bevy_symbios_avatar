@@ -44,7 +44,7 @@ use bevy::color::{LinearRgba, Srgba};
 use bevy::image::{Image, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::mesh::{Indices, Mesh, PrimitiveTopology, VertexAttributeValues};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use symbios_avatar::{AvatarMesh, PolyMesh};
+use symbios_avatar::{AvatarMesh, MeshKind, PolyMesh};
 
 /// Converts one of the engine's meshes into a Bevy mesh.
 ///
@@ -58,12 +58,28 @@ use symbios_avatar::{AvatarMesh, PolyMesh};
 /// the mistake was made.
 #[must_use]
 pub fn mesh_of(source: &AvatarMesh) -> Mesh {
-    polymesh_to_bevy(&source.mesh)
+    // Only the skin and the cloth are drawn with a relief. Tangents on anything
+    // else are not just wasted: Bevy turns a back face's normal round to the
+    // viewer in one of two places, the normal map's code or, on a mesh WITHOUT
+    // tangents, the vertex normal's. A sheet with tangents and no normal map
+    // was turned by neither, and the back of every wing, feather and hair card
+    // was lit as if the light stood behind it.
+    converted(
+        &source.mesh,
+        matches!(source.kind, MeshKind::Skin | MeshKind::Cloth),
+    )
 }
 
 /// The conversion itself, for a bare mesh with no kind attached.
+///
+/// It carries tangents wherever it carries texture coordinates, so draw it with
+/// a normal map or, if it is to be seen from both sides, take them off.
 #[must_use]
 pub fn polymesh_to_bevy(source: &PolyMesh) -> Mesh {
+    converted(source, true)
+}
+
+fn converted(source: &PolyMesh, relief: bool) -> Mesh {
     let vertices = source.positions.len();
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
@@ -146,11 +162,9 @@ pub fn polymesh_to_bevy(source: &PolyMesh) -> Mesh {
     }
 
     // A normal-mapped material needs tangents, and Bevy will not invent them
-    // at draw time. Generated wherever the mesh carries UVs — which is the
-    // atlas-covered skin, the one mesh whose material carries a normal map.
-    // A mesh whose UVs defeat mikktspace keeps its smooth normals and says so,
-    // rather than shipping a broken frame.
-    if source.uvs.len() == vertices {
+    // at draw time. A mesh whose UVs defeat mikktspace keeps its smooth normals
+    // and says so, rather than shipping a broken frame.
+    if relief && source.uvs.len() == vertices {
         match mesh.generate_tangents() {
             Ok(()) => repair_tangents(&mut mesh),
             Err(error) => bevy::log::warn!("skin tangents could not be generated: {error}"),
@@ -244,6 +258,15 @@ pub fn orm_image(map: &symbios_avatar::TextureMap) -> Image {
     image_of(&map.roughness, map, TextureFormat::Rgba8Unorm)
 }
 
+/// What a map gives off by itself, if it gives off anything (#68).
+///
+/// sRGB, as the engine writes it: a colour, not a quantity.
+#[must_use]
+pub fn glow_image(map: &symbios_avatar::TextureMap) -> Option<Image> {
+    let glow = map.emissive.as_ref()?;
+    Some(image_of(glow, map, TextureFormat::Rgba8UnormSrgb))
+}
+
 /// Uploads the engine's strand mask, the image every hair card is cut out of
 /// (#47).
 ///
@@ -255,6 +278,11 @@ pub fn orm_image(map: &symbios_avatar::TextureMap) -> Image {
 /// white under either encoding, and its alpha - the lock - is linear under both.
 #[must_use]
 pub fn strand_mask_image(mask: &symbios_avatar::StrandMask) -> Image {
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let side = (mask.side, mask.side);
+    if let Some(image) = chain_of(&mask.rgba, side, mask.mip_level_count, format) {
+        return image;
+    }
     Image::new(
         Extent3d {
             width: mask.side,
@@ -293,20 +321,31 @@ pub fn cloth_images(map: &symbios_avatar::TextureMap) -> [Image; 3] {
 /// One of the map's pixel buffers as a texture carrying every mip level the
 /// map holds.
 fn chained(pixels: &[u8], map: &symbios_avatar::TextureMap, format: TextureFormat) -> Image {
-    let levels = map.mip_level_count.max(1);
+    chain_of(pixels, (map.width, map.height), map.mip_level_count, format)
+        .unwrap_or_else(|| image_of(pixels, map, format))
+}
+
+/// A picture with the `levels` of it that lie one after another in `pixels`,
+/// or nothing if there is the one level, or fewer than are claimed.
+fn chain_of(
+    pixels: &[u8],
+    (width, height): (u32, u32),
+    levels: u32,
+    format: TextureFormat,
+) -> Option<Image> {
     let length: usize = (0..levels)
         .map(|level| {
             let side = |extent: u32| (extent >> level).max(1) as usize;
-            side(map.width) * side(map.height) * 4
+            side(width) * side(height) * 4
         })
         .sum();
-    if levels == 1 || pixels.len() < length {
-        return image_of(pixels, map, format);
+    if levels <= 1 || pixels.len() < length {
+        return None;
     }
     let mut image = Image::new_uninit(
         Extent3d {
-            width: map.width,
-            height: map.height,
+            width,
+            height,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
@@ -321,7 +360,7 @@ fn chained(pixels: &[u8], map: &symbios_avatar::TextureMap, format: TextureForma
         mipmap_filter: ImageFilterMode::Linear,
         ..Default::default()
     });
-    image
+    Some(image)
 }
 
 /// One of the map's pixel buffers, as a single-level texture.
@@ -349,7 +388,7 @@ mod tests {
     use super::*;
     use bevy::math::Vec3;
     use bevy::mesh::MeshVertexAttribute;
-    use symbios_avatar::{Archetype, Avatar, AvatarRecord, MeshKind};
+    use symbios_avatar::{Archetype, Avatar, AvatarRecord};
 
     fn avatar() -> Avatar {
         Avatar::build(&AvatarRecord::new("Converted", Archetype::default()))
@@ -364,14 +403,16 @@ mod tests {
     fn the_strand_mask_uploads_as_the_engine_painted_it() {
         // #47. Every byte, square, as a colour texture: a hair material samples
         // it as its base colour.
-        let mask = symbios_avatar::strand_mask();
-        let image = strand_mask_image(mask);
-        assert_eq!((image.width(), image.height()), (mask.side, mask.side));
-        assert_eq!(
-            image.texture_descriptor.format,
-            TextureFormat::Rgba8UnormSrgb
-        );
-        assert_eq!(image.data.as_deref(), Some(mask.rgba.as_slice()));
+        // The cards' mask, and a person's, which carries its mip levels.
+        for mask in [symbios_avatar::strand_mask(), avatar().strand_mask()] {
+            let image = strand_mask_image(mask);
+            assert_eq!((image.width(), image.height()), (mask.side, mask.side));
+            let described = &image.texture_descriptor;
+            assert_eq!(described.format, TextureFormat::Rgba8UnormSrgb);
+            assert_eq!(described.mip_level_count, mask.mip_level_count);
+            assert_eq!(image.data.as_deref(), Some(mask.rgba.as_slice()));
+        }
+        assert!(avatar().strand_mask().mip_level_count > 1);
     }
 
     #[test]
@@ -674,7 +715,10 @@ mod tests {
             assert_eq!(image.texture_descriptor.format, format, "{name}");
             let bytes = image.data.as_ref().map_or(0, Vec::len);
             let chain: usize = (0..map.mip_level_count)
-                .map(|level| ((map.width >> level).max(1) as usize).pow(2) * 4)
+                .map(|level| {
+                    let side = |full: u32| (full >> level).max(1) as usize;
+                    side(map.width) * side(map.height) * 4
+                })
                 .sum();
             assert_eq!(bytes, chain, "{name} carries every level");
         }

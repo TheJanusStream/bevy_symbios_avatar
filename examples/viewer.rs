@@ -47,6 +47,8 @@
 //! cargo run --release -F builtin-clips --example viewer -- --sleeve 0.3 --leg calf  # lengths
 //! cargo run --release -F builtin-clips --example viewer -- --top-colour 0.8,0.2,0.2 --trousers-texture Fabric,6
 //! cargo run --release -F builtin-clips --example viewer -- --melanin 1  # complexion VI; I is 0
+//! cargo run --release -F builtin-clips --example viewer -- --set outfit.over.style=coat --set face.style=1
+//! cargo run --release -F builtin-clips --example viewer -- --extra horns/ram/curve=1 --extra tail/cat
 //! cargo run --release -F builtin-clips --example viewer -- --face --open 0.2 --lamp --shot spot.png  # a night lamp
 //! ```
 //!
@@ -196,7 +198,9 @@ use bevy_symbios_avatar::strips::{AccelClock, PaceStep, Row, Sample, StripPlan, 
 use bevy_symbios_avatar::{AvatarBody, AvatarPlugin, AvatarSystems, Clips};
 use symbios_avatar::anim::driver::Carriage;
 use symbios_avatar::plan::kin::{Blended, Kin, Lineage};
-use symbios_avatar::{Archetype, AvatarRecord, QuadrupedParams, WingedParams};
+use symbios_avatar::{
+    Archetype, AvatarRecord, BodyPlan, Composites, QuadrupedParams, WingedParams,
+};
 
 /// How far the camera starts from the body, as a multiple of its longest side.
 const START_BACK: f32 = 1.9;
@@ -764,9 +768,14 @@ fn stage(
 }
 
 /// Makes `params` a body of the family `name`, or says it has none such.
-fn pick_family<P: Blended>(params: &mut P, name: &str) {
+///
+/// The composites go with it as the panel takes them (#58): a slight bird is a
+/// slight bat, not a bat of a bird's weight.
+fn pick_family<P: Blended + BodyPlan>(params: &mut P, composites: &mut Composites, name: &str) {
     if let Some(family) = P::Kin::parse(name) {
+        let before = params.composite_priors();
         params.set_lineage(Lineage::pure(family));
+        before.carry(&params.composite_priors(), composites);
     } else {
         let names: Vec<&str> = P::Kin::ALL.iter().map(|kin| kin.name()).collect();
         eprintln!("--family {name}: not one of {}", names.join(", "));
@@ -800,8 +809,8 @@ fn starting_editor() -> RecordEditor {
     // a seeded body keeps its character. After the reroll, which draws one.
     if let Some(name) = word("--family") {
         match &mut record.archetype {
-            Archetype::Quadruped(params) => pick_family(params, &name),
-            Archetype::Winged(params) => pick_family(params, &name),
+            Archetype::Quadruped(params) => pick_family(params, &mut record.composites, &name),
+            Archetype::Winged(params) => pick_family(params, &mut record.composites, &name),
             Archetype::Humanoid(_) | Archetype::Unknown { .. } => {
                 eprintln!("--family {name}: a person has no family");
             }
@@ -847,6 +856,9 @@ fn starting_editor() -> RecordEditor {
     if outfit_flags(&mut record.outfit) {
         record.sanitize();
     }
+    record.extras.extend(extra_flags());
+    record.sanitize();
+    record = set_flags(record);
     // `--melanin 1`: one complexion of the lighting matrix (#64). After the
     // reroll, so a seeded body keeps everything else it rolled.
     if let Some(melanin) = value("--melanin") {
@@ -969,6 +981,103 @@ fn style_flag(flag: &str, names: &[&str]) -> Option<(String, f32)> {
     Some((name.clone(), axis))
 }
 
+/// Every value given for a flag that may be given more than once.
+fn words(flag: &str) -> Vec<String> {
+    let args: Vec<String> = std::env::args().collect();
+    args.windows(2)
+        .filter(|pair| pair[0] == flag)
+        .map(|pair| pair[1].clone())
+        .collect()
+}
+
+/// `--extra horns/devil/curve=2`: a piece by its kind, then its style and any
+/// of its sliders by name. Given once for each piece.
+fn extra_flags() -> Vec<symbios_avatar::Extra> {
+    use symbios_avatar::extras::{Slider, kinds};
+    words("--extra")
+        .iter()
+        .map(|spec| {
+            let mut parts = spec.split('/');
+            let kind = parts.next().unwrap_or_default();
+            if !kinds().any(|known| known.name == kind) {
+                let known: Vec<&str> = kinds().map(|known| known.name).collect();
+                eprintln!("--extra {kind}: not one of {}", known.join(", "));
+                std::process::exit(1);
+            }
+            let mut piece = symbios_avatar::Extra::new(kind, "");
+            for part in parts {
+                let Some((name, value)) = part.split_once('=') else {
+                    part.clone_into(&mut piece.style);
+                    continue;
+                };
+                let slider = Slider::ALL
+                    .into_iter()
+                    .find(|slider| format!("{slider:?}").eq_ignore_ascii_case(name));
+                let (Some(slider), Ok(value)) = (slider, value.parse::<f32>()) else {
+                    eprintln!("--extra {spec}: {part} is no slider and its number");
+                    std::process::exit(1);
+                };
+                *piece.at_mut(slider) = value;
+            }
+            piece
+        })
+        .collect()
+}
+
+/// `--set outfit.over.style=coat`: any one field of the record, by the path it
+/// is stored under. Given once for each field, and after every other flag.
+///
+/// The record's own wire form is what makes this one function and not a flag
+/// for each slider: a slider the engine adds next year can be shot by its name.
+/// A number is as the panel shows it, though the record stores thousandths.
+fn set_flags(record: AvatarRecord) -> AvatarRecord {
+    let asked = words("--set");
+    if asked.is_empty() {
+        return record;
+    }
+    let refuse = |what: &str| -> ! {
+        eprintln!("--set {what}");
+        std::process::exit(1);
+    };
+    let mut wire = serde_json::to_value(&record).expect("a record has a wire form");
+    for ask in &asked {
+        let Some((path, value)) = ask.split_once('=') else {
+            refuse(&format!("{ask}: takes a path and a value, path=value"));
+        };
+        let slot = path.split('.').try_fold(&mut wire, |at, key| {
+            if let Ok(place) = key.parse::<usize>() {
+                return at.get_mut(place);
+            }
+            at.get_mut(key)
+        });
+        let Some(slot) = slot else {
+            refuse(&format!("{ask}: the record has no {path}"));
+        };
+        *slot = match value.parse::<f64>() {
+            Err(_) => serde_json::Value::from(value),
+            // A whole number of years, and the one field that is.
+            Ok(years) if path.ends_with("age") => whole(years),
+            Ok(number) => whole(number * 1000.0),
+        };
+    }
+    match serde_json::from_value::<AvatarRecord>(wire) {
+        Ok(mut record) => {
+            record.sanitize();
+            record
+        }
+        Err(error) => refuse(&error.to_string()),
+    }
+}
+
+/// The nearest whole number, as the wire keeps its numbers.
+fn whole(number: f64) -> serde_json::Value {
+    // Out of range is held at the nearest end by the cast, and a record is
+    // sanitized after it is read.
+    #[allow(clippy::cast_possible_truncation)]
+    let whole = number.round() as i64;
+    whole.into()
+}
+
 /// Refuses a style name `flag` does not take.
 fn unknown_style(flag: &str, name: &str, names: &[&str]) -> ! {
     eprintln!(
@@ -980,71 +1089,46 @@ fn unknown_style(flag: &str, name: &str, names: &[&str]) -> ! {
 
 /// `--scalp`, `--brow`, `--moustache`, `--chin` and `--flanks`, onto the hair.
 ///
-/// Every name the engine writes, from its own `NAMES` in the refusal, so the
-/// message cannot fall behind the catalogue. Returns whether anything was set.
+/// Set on the record's stored form, by name, so that a style the engine adds
+/// needs no line here; and refused by the engine's own `NAMES`, so the message
+/// cannot fall behind the catalogue. Returns whether anything was set.
 fn hair_styles(hair: &mut symbios_avatar::HairRecord) -> bool {
     use symbios_avatar::{BrowStyle, ChinStyle, FlankStyle, MoustacheStyle, ScalpStyle};
+    // Every axis any style carries: a style reads its own and leaves the rest.
+    const AXES: [&str; 16] = [
+        "fringe", "weight", "tail", "curl", "volume", "length", "height", "size", "rows", "point",
+        "twist", "sweep", "ride", "flare", "drop", "reach",
+    ];
+    let mut wire = serde_json::to_value(&*hair).expect("hair has a wire form");
     let mut set = false;
-    if let Some((name, axis)) = style_flag("--scalp", ScalpStyle::NAMES) {
-        hair.scalp.style = match name.as_str() {
-            "none" => ScalpStyle::None,
-            "crop" => ScalpStyle::Crop,
-            "bob" => ScalpStyle::Bob { fringe: axis },
-            "long" => ScalpStyle::Long { weight: axis },
-            "tied_back" | "tied" => ScalpStyle::TiedBack { tail: axis },
-            "curly" => ScalpStyle::Curly { curl: axis },
-            "cap" => ScalpStyle::Cap { fringe: axis },
-            "slick_back" | "slick" => ScalpStyle::SlickBack { volume: axis },
-            "bell" => ScalpStyle::Bell { length: axis },
-            "bun" => ScalpStyle::Bun { height: axis },
-            "crest" => ScalpStyle::Crest { height: axis },
-            "afro" => ScalpStyle::Afro { size: axis },
-            "braids" => ScalpStyle::Braids { rows: axis },
-            other => unknown_style("--scalp", other, ScalpStyle::NAMES),
+    for (flag, region, names) in [
+        ("--scalp", "scalp", ScalpStyle::NAMES),
+        ("--brow", "brows", BrowStyle::NAMES),
+        ("--moustache", "moustache", MoustacheStyle::NAMES),
+        ("--chin", "chin", ChinStyle::NAMES),
+        ("--flanks", "flanks", FlankStyle::NAMES),
+    ] {
+        let Some((name, axis)) = style_flag(flag, names) else {
+            continue;
         };
+        let name = match name.as_str() {
+            "tied" => "tied_back",
+            "slick" => "slick_back",
+            "full" if flag == "--flanks" => "full_connect",
+            other => other,
+        };
+        if !names.contains(&name) {
+            unknown_style(flag, name, names);
+        }
+        let mut style = serde_json::json!({ "name": name });
+        for own in AXES {
+            style[own] = whole(f64::from(axis) * 1000.0);
+        }
+        wire[region]["style"] = style;
         set = true;
     }
-    if let Some((name, _)) = style_flag("--brow", BrowStyle::NAMES) {
-        hair.brows.style = match name.as_str() {
-            "none" => BrowStyle::None,
-            "natural" => BrowStyle::Natural,
-            "thick" => BrowStyle::Thick,
-            "sculpted" => BrowStyle::Sculpted,
-            other => unknown_style("--brow", other, BrowStyle::NAMES),
-        };
-        set = true;
-    }
-    if let Some((name, axis)) = style_flag("--moustache", MoustacheStyle::NAMES) {
-        hair.moustache.style = match name.as_str() {
-            "none" => MoustacheStyle::None,
-            "chevron" => MoustacheStyle::Chevron,
-            "handlebar" => MoustacheStyle::Handlebar { sweep: axis },
-            "pencil" => MoustacheStyle::Pencil { ride: axis },
-            "sculpted" => MoustacheStyle::Sculpted { flare: axis },
-            other => unknown_style("--moustache", other, MoustacheStyle::NAMES),
-        };
-        set = true;
-    }
-    if let Some((name, axis)) = style_flag("--chin", ChinStyle::NAMES) {
-        hair.chin.style = match name.as_str() {
-            "none" => ChinStyle::None,
-            "goatee" => ChinStyle::Goatee { point: axis },
-            "full" => ChinStyle::Full,
-            "braided" => ChinStyle::Braided { twist: axis },
-            "sculpted" => ChinStyle::Sculpted { length: axis },
-            other => unknown_style("--chin", other, ChinStyle::NAMES),
-        };
-        set = true;
-    }
-    if let Some((name, axis)) = style_flag("--flanks", FlankStyle::NAMES) {
-        hair.flanks.style = match name.as_str() {
-            "none" => FlankStyle::None,
-            "sideburns" => FlankStyle::Sideburns { drop: axis },
-            "full_connect" | "full" => FlankStyle::FullConnect { reach: axis },
-            "sculpted" => FlankStyle::Sculpted,
-            other => unknown_style("--flanks", other, FlankStyle::NAMES),
-        };
-        set = true;
+    if set {
+        *hair = serde_json::from_value(wire).expect("a known style reads back");
     }
     set
 }

@@ -153,7 +153,12 @@ bevy = { version = "0.20", default-features = false, features = [
 # 0.26, `face::shape_submental` took the head's traits, and `Skeleton` grew the
 # public `neck_before_fat` field. Nothing here builds or calls any of them; the
 # only code either bump moved is the editor's copy of the person target (#67).
-symbios-avatar = "0.26"
+#
+# **0.27 for the people made anew** (#68, engine milestone #29): the scanned
+# figure, cut clothes, grown hair, free cloth and extras. Breaking for a 0.x
+# crate: the record grew garments with a name each and a list of extras, `Rig`
+# grew `drapes`, and the types that carved a face are gone.
+symbios-avatar = "0.27"
 
 # The first dependency beyond bevy and the engine, and it is deliberate rather
 # than accidental. Judging a body off-line is a slow loop — change a constant,

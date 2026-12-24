@@ -67,22 +67,21 @@ editor is — so anything that decides what to do with a body has to run after t
 set that could have removed it. Systems of your own that touch avatars belong in
 these sets rather than in bare `Update`.
 
-### Hair: two families, two tiers
+### Hair: cut on people, two families on everybody else
 
-The engine grows hair in five regions - scalp, brows, moustache, chin and flanks -
-in **two families**. The card styles are locks cut out of the engine's strand
-mask: crop, bob, long, tied back and curly on the scalp, natural and thick brows,
-chevron, handlebar and pencil moustaches, goatee, full and braided chins,
-sideburns and full-connect flanks. The helmet family (engine 0.9) is one closed
-low-poly solid a region: cap, slick back, bell, bun, crest, afro and braids on the
-scalp, and a sculpted brow, moustache, chin and flanks. Either way a head of hair
-is one mesh and one material, and the editor offers both families side by side.
+A person's hair is a cut: a closed, modelled shape for the scalp, the brows, the
+moustache, the chin and the flanks, named in the record and offered in the
+editor by that name. Its single hairs are in a texture the crate builds from the
+engine's strand image, with a mip chain, and shares between every head: the
+engine colours the vertices, the image carries the strands, so a head of hair is
+one mesh, one material and no texture of its own.
 
-**Records wearing a helmet or sculpted style do not load on an 0.8 engine.**
-Every one of those style names is new in engine 0.9, and 0.8 refuses a whole
-avatar record when any hair region names a style it does not know. From 0.9 an
-unknown name draws nothing for that region and is kept and written back, and the
-editor says so beside the region.
+Beasts and winged bodies keep the engine's strand cards and its helmet solids.
+`spawn_avatar` asks each body which image its hair is drawn with, so the two
+kinds of body stand side by side without either knowing.
+
+**A style name this build does not know draws nothing for that region**, is kept
+and written back, and the editor says so beside the region.
 
 **A body can carry a far tier of hair, and draws exactly one tier at a time.**
 `SpawnAvatar::from` asks the engine for one (`AvatarConfig::far_hair`): the scalp
@@ -108,14 +107,26 @@ entries in its range table - which matters on WebGL2, where that table is a
 
 ### Clothes: one draw, textured or not
 
-An outfit is a top and a pair of trousers, each a colour, a length and
-optionally a texture (engine 0.10). A textured outfit arrives with a **cloth
-atlas**, `Avatar::cloth`, laid out like the skin atlas, and `spawn_avatar` binds
-it to the cloth's material with its mip chain - so a woven shirt over printed
-trousers is still one cloth mesh and one draw. An outfit in plain colours
-carries no atlas and draws from its vertex colours, as it always did. The
-editor's outfit section offers every tileable surface symbios-texture
+An outfit is a top, something over it, trousers or a skirt, and shoes, each a
+named style with a colour, an accent, a length and optionally a texture. A
+dressed person arrives with a **cloth atlas**, `Avatar::cloth`, laid out like the
+skin atlas: seams, folds and the weave are in it. `spawn_avatar` binds it to the
+cloth's material with its mip chain, so a woven shirt under a jacket over
+trousers and boots is still one cloth mesh and one draw. The cloth is drawn from
+both sides, because a coat's hem shows its lining. The editor's outfit section
+offers every garment the engine knows and every tileable surface symbios-texture
 generates, each with that surface's own panel from `bevy_symbios_texture`.
+
+### Extras: wings, horns, tails and the rest
+
+A record can carry up to twelve extras: horns, wings, tails, ears, teeth, claws,
+crests, capes, machines and more, from mythology, fantasy and science fiction.
+Each has a kind, a style, nine sliders, two colours and a glow. They are grown on
+the body's own bones and drawn with it; those that glow get an emissive map of
+their own. A wing that beats or a tail that sways moves by itself: the engine's
+driver does it, and a body that nobody drives gets it from `stir_avatars`, which
+`AvatarPlugin` runs. The editor's `extra_axes` section adds and removes them. What
+hangs free of the legs, a skirt, a robe or a cloak, is turned by the same two.
 
 ## Moving a body
 
@@ -278,9 +289,10 @@ sources and the clip's root travel taken out so the two stay comparable.
 ## Editing a record
 
 `RecordEditorPlugin` (the `editor` feature) adds a panel holding every axis an
-`AvatarRecord` can carry: on a person 126 of them plus one whole-number count,
-across archetype, composites, skin, eyes, face, five hair regions, outfit, name,
-seed and the per-category locks a re-roll honours, and on a quadruped its own
+`AvatarRecord` can carry: on a person 162 of them plus one whole-number count,
+across archetype, composites, skin, eyes, face, five hair regions, four
+garments, name, seed and the per-category locks a re-roll honours, with nine
+more for every extra the body wears, and on a quadruped its own
 body, face and coat in place of the person's. A winged body - a bird, a bat, a
 glider or a cross - has its family, its size and six axes, a bird's beak and
 disc, and the surface its leading family wears: a bird's plumage (a colour per
@@ -314,7 +326,7 @@ a frame.
 
 The panel is composed from public per-section functions - `identity`,
 `composite_axes`, `body_axes`, `skin_axes`, `coat_axes`, `fur_axes`, `eye_axes`,
-`face_axes`, `hair_axes`, `outfit_axes` - and those, not the panel, are the
+`face_axes`, `hair_axes`, `outfit_axes`, `extra_axes` - and those, not the panel, are the
 reuse surface. A host with its own window, theme, undo and rebuild pipeline
 calls the sections against its own record and owes this module nothing else. See
 the [`editor`] module docs for the contract.

@@ -243,7 +243,9 @@ impl Plugin for AvatarPlugin {
         )
         .add_systems(
             Update,
-            spawn::apply_avatar_poses.in_set(AvatarSystems::Apply),
+            (spawn::apply_avatar_poses, spawn::stir_avatars)
+                .chain()
+                .in_set(AvatarSystems::Apply),
         )
         // Where hair changes tier (#48): one resource for the app, carried onto
         // every tiered body when it changes and onto every body as it arrives.

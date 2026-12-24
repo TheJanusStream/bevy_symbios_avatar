@@ -3050,28 +3050,24 @@ mod tests {
         );
         assert!(animator.is_idle(), "a settled face has to re-idle the body");
 
-        // And the settled face is IN the written pose: the corners carry the
-        // smile as local z-rotations of opposite sign.
+        // And the settled face is IN the written pose: every joint the engine
+        // turns for this expression is turned that way here. Which joints those
+        // are is the engine's to say - a mouth has had two corners and has
+        // four - so it is asked rather than picked out of the rig by shape.
         let mut bodies = app.world_mut().query::<(&AvatarBody, &AvatarPose)>();
         let (body, pose) = bodies.single(app.world()).expect("a driven body");
         let rig = &body.avatar.rig;
-        let corners: Vec<usize> = (0..rig.len())
-            .filter(|&joint| {
-                rig.joints[joint].marker
-                    && rig.joints[joint].node.is_some()
-                    && rig.joints[joint].position.x != 0.0
-                    && rig.joints[joint].parent.is_some_and(|parent| {
-                        !rig.joints[parent].marker
-                            && rig.joints[joint].position.y < rig.joints[parent].position.y
-                    })
-            })
+        let mut asked = Pose::rest(rig);
+        Expression::HAPPY.apply(rig, &mut asked);
+        let turned: Vec<usize> = (0..rig.len())
+            .filter(|&joint| asked.rotations[joint].to_axis_angle().1 > 0.02)
             .collect();
-        assert_eq!(corners.len(), 2, "a humanoid carries two mouth corners");
-        for &corner in &corners {
-            let (axis, angle) = pose.0.rotations[corner].to_axis_angle();
+        assert!(turned.len() >= 2, "HAPPY turns {} joints", turned.len());
+        for joint in turned {
+            let off = pose.0.rotations[joint].angle_between(asked.rotations[joint]);
             assert!(
-                angle > 0.2 && axis.z.abs() > 0.99,
-                "a settled HAPPY left a corner at {angle:.3} rad about {axis:?}"
+                off < 0.05,
+                "a settled HAPPY left joint {joint} {off:.3} rad from the engine's own"
             );
         }
     }
@@ -3246,7 +3242,6 @@ mod tests {
                 animator.walking = true;
                 animator.blinking = false;
                 animator.tracking = false;
-                animator.blend = blend;
             }
             // **Walked in first, and the count is not padding.** The body
             // leaves rest through a source change of its own, and a transition
@@ -3257,7 +3252,10 @@ mod tests {
                 tick(&mut app);
             }
             let walking = posed(&mut app);
-            app.world_mut().resource_mut::<Animator>().walking = false;
+            // Set at the switch and not before, so that the two walks are one.
+            let mut animator = app.world_mut().resource_mut::<Animator>();
+            animator.blend = blend;
+            animator.walking = false;
             tick(&mut app);
             (walking.clone(), posed(&mut app))
         };
@@ -3296,11 +3294,15 @@ mod tests {
     }
 
     /// The furthest any joint of `a` is turned from the same joint of `b`.
+    ///
+    /// Made one long first: near nought `angle_between` reads a length as an
+    /// angle, and a turn composed of ten others, a few millionths short of
+    /// one, is 0.005 rad from itself.
     fn apart_by(a: &Pose, b: &Pose) -> f32 {
         a.rotations
             .iter()
             .zip(&b.rotations)
-            .map(|(a, b)| a.angle_between(*b))
+            .map(|(a, b)| a.normalize().angle_between(b.normalize()))
             .fold(0.0f32, f32::max)
     }
 

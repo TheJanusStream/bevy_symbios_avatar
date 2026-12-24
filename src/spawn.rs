@@ -36,12 +36,13 @@
 
 use bevy::asset::uuid_handle;
 use bevy::camera::visibility::VisibilityRange;
+use bevy::light::NotShadowCaster;
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::prelude::*;
-use symbios_avatar::{Avatar, AvatarConfig, AvatarRecord, MeshKind, Pose};
+use symbios_avatar::{Avatar, AvatarConfig, AvatarRecord, MeshKind, Pose, Stirring};
 
 use crate::convert::{
-    atlas_image, cloth_images, mesh_of, normal_image, orm_image, strand_mask_image,
+    atlas_image, cloth_images, glow_image, mesh_of, normal_image, orm_image, strand_mask_image,
 };
 use crate::skin_material;
 
@@ -308,6 +309,7 @@ pub fn spawn_avatar(
         albedo: images.add(atlas_image(&avatar.skin)),
         normal: images.add(normal_image(&avatar.skin)),
         orm: images.add(orm_image(&avatar.skin)),
+        glow: glow_image(&avatar.skin).map(|glow| images.add(glow)),
     };
     // The cloth's own atlas, when the outfit wears a texture (#50): laid out
     // like the skin's, with its mip chain, and bound to the cloth's material
@@ -319,13 +321,23 @@ pub fn spawn_avatar(
             albedo,
             normal,
             orm,
+            glow: None,
         }
     });
-    // Uploaded by the first body, and every body after it samples that one.
-    if !images.contains(&STRAND_MASK) {
-        let mask = strand_mask_image(avatar.strand_mask());
-        if let Err(error) = images.insert(&STRAND_MASK, mask) {
-            warn!("the strand mask did not upload, so hair draws as whole cards: {error}");
+    // What horns, wings and machines are made of (#68): a sheet of flat
+    // swatches their texture coordinates point into. No colour and no relief
+    // on it, so only its finish and its light are uploaded.
+    let finish = avatar.finish.as_ref().map(|sheet| FinishMaps {
+        orm: images.add(orm_image(sheet)),
+        glow: glow_image(sheet).map(|glow| images.add(glow)),
+    });
+    // Uploaded by the first body, and every body after it samples that one: one
+    // image for everything that wears cards, one for every person.
+    let strands = strands_of(&avatar);
+    if !images.contains(&strands) {
+        let image = strand_mask_image(avatar.strand_mask());
+        if let Err(error) = images.insert(&strands, image) {
+            warn!("the strand mask did not upload, so hair draws without it: {error}");
         }
     }
     // The body's own meshes, then the eyes, rather than the one list
@@ -340,7 +352,10 @@ pub fn spawn_avatar(
     let lod = HairLod::default();
     let mut hair = None;
     for drawn in avatar.meshes.iter().chain(&eyes) {
-        let base = material_for(drawn.kind, &atlas, cloth.as_ref());
+        let mut base = material_for(drawn.kind, &atlas, cloth.as_ref(), finish.as_ref());
+        if drawn.kind == MeshKind::Hair {
+            base.base_color_texture = Some(strands.clone());
+        }
         if drawn.kind == MeshKind::Skin {
             // The skin's material is the world's to choose (#64): see above.
             let mesh = commands
@@ -373,6 +388,11 @@ pub fn spawn_avatar(
             .id();
         if drawn.kind == MeshKind::Hair {
             hair = Some((mesh, material));
+        }
+        // Light goes through a veil, and Bevy's shadow pass would draw a
+        // blended mesh's shadow as black as a wall's.
+        if drawn.kind == MeshKind::Veil {
+            commands.entity(mesh).insert(NotShadowCaster);
         }
     }
     // The far tier (#48): one entity more, drawn with the near hair's own
@@ -469,6 +489,53 @@ pub fn apply_avatar_poses(
     }
 }
 
+/// What [`stir_avatars`] reads of a body: the pose it was given, if any.
+type Undriven = (
+    Option<Ref<'static, AvatarPose>>,
+    &'static AvatarJoints,
+    &'static AvatarBody,
+);
+
+/// Turns what moves by itself (#68), a tail's sway, an antenna's quiver, a
+/// ring of stones going round a head, and hangs the skirt or the cloak a body
+/// wears as its pose has it.
+///
+/// **For a body nobody drives, and nobody has to ask for it.** A body with an
+/// [`AvatarDriver`](crate::AvatarDriver) has this from the engine's own driver,
+/// wings that beat in a jump and tails that arrive late with it. One that holds
+/// a pose somebody wrote - a portrait, a figure on a stand - has these joints
+/// turned here, after [`apply_avatar_poses`] has written all the others. The
+/// engine's rig lists them ([`symbios_avatar::rig::Rig::moving`],
+/// [`symbios_avatar::rig::Rig::drapes`]). A body that wears nothing of the kind
+/// costs two length checks, and cloth is hung anew only when the pose changed.
+pub fn stir_avatars(
+    time: Res<Time>,
+    bodies: Query<Undriven, Without<crate::AvatarDriver>>,
+    mut transforms: Query<&mut Transform>,
+) {
+    for (posed, joints, body) in &bodies {
+        let rig = &body.avatar.rig;
+        let changed = posed.as_ref().is_some_and(DetectChanges::is_changed);
+        if rig.moving.is_empty() && (rig.drapes.is_empty() || !changed) {
+            continue;
+        }
+        let mut pose = posed.map_or_else(|| Pose::rest(rig), |posed| posed.0.clone());
+        rig.stir(&mut pose, &Stirring::at(time.elapsed_secs_wrapped()));
+        let panels = rig.drapes.iter().flat_map(|drape| &drape.panels);
+        let cloth = panels.flat_map(|panel| panel.joints);
+        for index in rig.moving.iter().map(|moving| moving.joint).chain(cloth) {
+            // A pose written for the body that stood here before may be shorter.
+            let (Some(&joint), Some(&turn)) = (joints.0.get(index), pose.rotations.get(index))
+            else {
+                continue;
+            };
+            if let Ok(mut transform) = transforms.get_mut(joint) {
+                transform.rotation = turn;
+            }
+        }
+    }
+}
+
 /// The engine's strand mask, as the one image every hair material samples
 /// (#47).
 ///
@@ -476,6 +543,20 @@ pub fn apply_avatar_poses(
 /// mask for every avatar a process builds, and uploading it per body would put
 /// the same quarter of a megabyte on the GPU again for every body in a scene.
 const STRAND_MASK: Handle<Image> = uuid_handle!("5d0a3c1e-8f47-4b2a-9e6d-7c3f1a9b2e84");
+
+/// The same for people, whose locks are solid and are drawn through the single
+/// hairs along them (#68).
+const STRANDS: Handle<Image> = uuid_handle!("b1f6d0a7-2c95-4e13-8a40-3d7e92c5f168");
+
+/// Which of the two images `avatar` draws its hair through. The engine says, by
+/// which one it hands over.
+fn strands_of(avatar: &Avatar) -> Handle<Image> {
+    if std::ptr::eq(avatar.strand_mask(), symbios_avatar::strand_mask()) {
+        STRAND_MASK
+    } else {
+        STRANDS
+    }
+}
 
 /// The alpha below which a hair card is not drawn.
 ///
@@ -505,12 +586,26 @@ const STRAND_CUT: f32 = 0.5;
 /// texture budget.
 const SKIN_REFLECTANCE: f32 = 0.42;
 
-/// The three textures one painted atlas uploads as: the skin's, and the
-/// cloth's when an outfit wears a texture.
+/// How bright a full glow is, in the units Bevy adds to a lit pixel: a little
+/// over white, so that it blooms where a camera blooms and still shows its
+/// colour where none does (#68).
+const GLOW: f32 = 2.0;
+
+/// The textures one painted atlas uploads as: the skin's, and the cloth's when
+/// an outfit wears a texture.
 struct AtlasMaps {
     albedo: Handle<Image>,
     normal: Handle<Image>,
     orm: Handle<Image>,
+    /// What shines by itself, on a skin that carries runes or embers.
+    glow: Option<Handle<Image>>,
+}
+
+/// What a body's horns, wings and machines are made of
+/// ([`Avatar::finish`](symbios_avatar::Avatar)).
+struct FinishMaps {
+    orm: Handle<Image>,
+    glow: Option<Handle<Image>>,
 }
 
 /// How each kind of mesh is shaded.
@@ -551,7 +646,17 @@ struct AtlasMaps {
 /// every card's UVs into it. Masked rather than blended: a mask needs no
 /// sorting, and Bevy's shadow pass honours it, so a card casts its lock's
 /// shadow and not its rectangle's.
-fn material_for(kind: MeshKind, atlas: &AtlasMaps, cloth: Option<&AtlasMaps>) -> StandardMaterial {
+///
+/// **What a person wears that no body grows is drawn from both sides too**
+/// (#68): a feather, a membrane and a petal are one sheet each. Its finish
+/// comes off a sheet of swatches, and a [`MeshKind::Veil`] of it is blended,
+/// so what stands behind a fairy's wing shows through it.
+fn material_for(
+    kind: MeshKind,
+    atlas: &AtlasMaps,
+    cloth: Option<&AtlasMaps>,
+    finish: Option<&FinishMaps>,
+) -> StandardMaterial {
     // Bevy's own values for everything decided here for one kind and not for
     // the others, and for everything not decided here at all.
     let plain = StandardMaterial::default();
@@ -561,15 +666,18 @@ fn material_for(kind: MeshKind, atlas: &AtlasMaps, cloth: Option<&AtlasMaps>) ->
     let maps = match kind {
         MeshKind::Skin => Some(atlas),
         MeshKind::Cloth => cloth,
-        MeshKind::Hair | MeshKind::Eye => None,
+        MeshKind::Hair | MeshKind::Eye | MeshKind::Extra | MeshKind::Veil => None,
     };
+    let worn = matches!(kind, MeshKind::Extra | MeshKind::Veil);
+    let finish = finish.filter(|_| worn);
     let (roughness, reflectance, metallic) = match (kind, maps) {
         // 1.0, not a taste: Bevy MULTIPLIES the factor into the roughness
         // texture, so anything less darkens every texel of the finish the
         // engine painted. The per-texel values live in the ORM map (#22).
         // The reflectance is skin's own, not Bevy's default: see
-        // `SKIN_REFLECTANCE`.
-        (MeshKind::Skin, _) => (1.0, SKIN_REFLECTANCE, 0.0),
+        // `SKIN_REFLECTANCE`. The metal factor is one because a chrome skin
+        // paints metal into the map; every other skin paints none (#68).
+        (MeshKind::Skin, _) => (1.0, SKIN_REFLECTANCE, 1.0),
         // **Roughness is the software renderer's own hair finish** (#46).
         // 0.35 had no provenance and put a plastic stripe on every flat card.
         // On a sheet of nine heads each turned through five views, 0.35 read
@@ -603,23 +711,51 @@ fn material_for(kind: MeshKind, atlas: &AtlasMaps, cloth: Option<&AtlasMaps>) ->
         // A globe is the one wet thing on a body, and a matte eye is the
         // single fastest way to make a face look dead.
         (MeshKind::Eye, _) => (0.08, plain.reflectance, 0.0),
+        // Both factors multiply the sheet's swatch, so both are one.
+        (MeshKind::Extra | MeshKind::Veil, _) if finish.is_some() => (1.0, plain.reflectance, 1.0),
+        (MeshKind::Extra | MeshKind::Veil, _) => (0.5, plain.reflectance, 0.0),
     };
     let cards = matches!(kind, MeshKind::Hair);
+    // A hem, a cuff and a collar are open edges, and what shows through them is
+    // the inside of the cloth.
+    let sheets = cards || worn || matches!(kind, MeshKind::Cloth);
+    let glow = maps
+        .and_then(|maps| maps.glow.clone())
+        .or_else(|| finish.and_then(|finish| finish.glow.clone()));
+    let orm = maps
+        .map(|maps| maps.orm.clone())
+        .or_else(|| finish.map(|finish| finish.orm.clone()));
     StandardMaterial {
-        base_color: Color::WHITE,
+        base_color: if kind == MeshKind::Veil {
+            Color::WHITE.with_alpha(symbios_avatar::VEIL_COVER)
+        } else {
+            Color::WHITE
+        },
         base_color_texture: match kind {
             MeshKind::Hair => Some(STRAND_MASK),
             _ => maps.map(|maps| maps.albedo.clone()),
         },
-        alpha_mode: if cards {
-            AlphaMode::Mask(STRAND_CUT)
-        } else {
-            plain.alpha_mode
+        alpha_mode: match kind {
+            MeshKind::Hair => AlphaMode::Mask(STRAND_CUT),
+            MeshKind::Veil => AlphaMode::Blend,
+            _ => plain.alpha_mode,
         },
+        // Black without a map, and with one what the map says at its brightest.
+        emissive: if glow.is_some() {
+            LinearRgba::rgb(GLOW, GLOW, GLOW)
+        } else {
+            plain.emissive
+        },
+        emissive_texture: glow,
         normal_map_texture: maps.map(|maps| maps.normal.clone()),
+        // The engine's relief points its green down the picture, and the
+        // tangents Bevy generates have their bitangent point up it: without
+        // this every wrinkle, pore and fold is lit from below. Held by
+        // `the_relief_is_lit_from_the_side_the_light_is_on`.
+        flip_normal_map_y: true,
         // One image, two slots: G/B feed metallic-roughness, R feeds
         // occlusion — which is exactly the ORM layout the engine bakes.
-        metallic_roughness_texture: maps.map(|maps| maps.orm.clone()),
+        metallic_roughness_texture: orm,
         occlusion_texture: maps.map(|maps| maps.orm.clone()),
         perceptual_roughness: roughness,
         reflectance,
@@ -627,8 +763,8 @@ fn material_for(kind: MeshKind, atlas: &AtlasMaps, cloth: Option<&AtlasMaps>) ->
         // Both halves of drawing a card from behind: `double_sided` turns a
         // back face's normal round to the viewer, and `cull_mode` is what stops
         // the rasteriser discarding the face before that can matter.
-        double_sided: cards,
-        cull_mode: if cards { None } else { plain.cull_mode },
+        double_sided: sheets,
+        cull_mode: if sheets { None } else { plain.cull_mode },
         ..plain
     }
 }
@@ -998,6 +1134,27 @@ mod tests {
         }
     }
 
+    /// The painted images of a body's clothes, told from its skin's by size:
+    /// the skin's atlas is a square and the cloth's is twice as wide as high.
+    fn is_cloth(world: &World, material: &StandardMaterial) -> bool {
+        let images = world.resource::<Assets<Image>>();
+        material
+            .base_color_texture
+            .as_ref()
+            .and_then(|texture| images.get(texture))
+            .is_some_and(|image| image.width() != image.height())
+    }
+
+    /// Whether a material is painted from the skin's atlas: not the strand
+    /// mask, and not the clothes' own.
+    fn is_skin(world: &World, material: &StandardMaterial) -> bool {
+        material
+            .base_color_texture
+            .as_ref()
+            .is_some_and(|texture| ![STRAND_MASK, STRANDS].contains(texture))
+            && !is_cloth(world, material)
+    }
+
     #[test]
     fn every_skin_mesh_takes_the_atlas_and_nothing_else_does() {
         // Everything that is not skin carries its colour on its vertices. A
@@ -1026,24 +1183,22 @@ mod tests {
             .world_mut()
             .query::<(&MeshMaterial3d<StandardMaterial>,)>();
         let handles: Vec<_> = query.iter(app.world()).map(|(m,)| m.0.clone()).collect();
-        let materials = app.world().resource::<Assets<StandardMaterial>>();
-        // Hair samples an image too since #47, and that image is the strand
-        // mask, which is not the atlas: counted out by its handle.
-        let textured = handles
-            .iter()
-            .filter(|handle| {
-                materials.get(*handle).is_some_and(|material| {
-                    material
-                        .base_color_texture
-                        .as_ref()
-                        .is_some_and(|texture| *texture != STRAND_MASK)
-                })
-            })
-            .count();
+        let world = app.world();
+        let materials = world.resource::<Assets<StandardMaterial>>();
+        let count = |asks: fn(&World, &StandardMaterial) -> bool| {
+            handles
+                .iter()
+                .filter_map(|handle| materials.get(handle))
+                .filter(|material| asks(world, material))
+                .count()
+        };
+        let textured = count(is_skin);
         assert_eq!(
             textured, expected,
             "{textured} meshes sampled the skin atlas, against {expected} that are skin"
         );
+        // The clothes have an atlas of their own, on the one mesh they are.
+        assert_eq!(count(is_cloth), 1, "the clothes are one painted mesh");
     }
 
     #[test]
@@ -1051,7 +1206,7 @@ mod tests {
         // #47. One image for the app, not one per body: the engine paints a
         // single mask for every avatar a process builds. Counted as what a
         // second body adds, because Bevy's image plugin keeps images of its own
-        // in the same store.
+        // in the same store: three for its skin and three for its clothes.
         let mut app = app();
         spawn(&mut app);
         let one = app.world().resource::<Assets<Image>>().len();
@@ -1059,17 +1214,18 @@ mod tests {
         let images = app.world().resource::<Assets<Image>>();
         assert_eq!(
             images.len() - one,
-            3,
-            "a second body uploaded {} images, not its skin's three",
+            6,
+            "a second body uploaded {} images, not its skin's and clothes' six",
             images.len() - one
         );
-        let mask = images
-            .get(&STRAND_MASK)
-            .expect("the strand mask was uploaded");
+        let drawn = images.get(&STRANDS).map(|image| image.data.clone());
+        assert!(!images.contains(&STRAND_MASK), "nobody here wears cards");
+        let mut bodies = app.world_mut().query::<&AvatarBody>();
+        let body = bodies.iter(app.world()).next().expect("a body");
         assert_eq!(
-            mask.data.as_deref(),
-            Some(symbios_avatar::strand_mask().rgba.as_slice()),
-            "the uploaded mask is not the one the engine painted"
+            drawn,
+            Some(Some(body.avatar.strand_mask().rgba.clone())),
+            "the uploaded strands are not the ones the engine painted"
         );
     }
 
@@ -1186,9 +1342,10 @@ mod tests {
             albedo: Handle::default(),
             normal: Handle::default(),
             orm: Handle::default(),
+            glow: None,
         };
-        let apart = material_for(MeshKind::Hair, &atlas, None).perceptual_roughness
-            - material_for(MeshKind::Skin, &atlas, None).perceptual_roughness;
+        let apart = material_for(MeshKind::Hair, &atlas, None, None).perceptual_roughness
+            - material_for(MeshKind::Skin, &atlas, None, None).perceptual_roughness;
         assert!(
             apart.abs() > 0.1,
             "hair and skin shade {apart} apart, which is not apart"
@@ -1196,11 +1353,13 @@ mod tests {
     }
 
     /// Every kind of mesh a body draws, for asking each the same question.
-    const KINDS: [MeshKind; 4] = [
+    const KINDS: [MeshKind; 6] = [
         MeshKind::Skin,
         MeshKind::Hair,
         MeshKind::Cloth,
         MeshKind::Eye,
+        MeshKind::Extra,
+        MeshKind::Veil,
     ];
 
     /// Maps that point at no image: no question below is about which image a
@@ -1210,6 +1369,7 @@ mod tests {
             albedo: Handle::default(),
             normal: Handle::default(),
             orm: Handle::default(),
+            glow: None,
         }
     }
 
@@ -1225,8 +1385,9 @@ mod tests {
             albedo: Handle::Uuid(bevy::asset::uuid::Uuid::from_u128(1), default()),
             normal: Handle::Uuid(bevy::asset::uuid::Uuid::from_u128(2), default()),
             orm: Handle::Uuid(bevy::asset::uuid::Uuid::from_u128(3), default()),
+            glow: None,
         };
-        let woven = material_for(MeshKind::Cloth, &skin, Some(&cloth));
+        let woven = material_for(MeshKind::Cloth, &skin, Some(&cloth), None);
         assert_eq!(woven.base_color_texture, Some(cloth.albedo.clone()));
         assert_eq!(woven.normal_map_texture, Some(cloth.normal.clone()));
         assert_eq!(woven.metallic_roughness_texture, Some(cloth.orm.clone()));
@@ -1234,7 +1395,7 @@ mod tests {
         assert!((woven.perceptual_roughness - 1.0).abs() < f32::EPSILON);
         assert!((woven.metallic - 1.0).abs() < f32::EPSILON);
 
-        let plain = material_for(MeshKind::Cloth, &skin, None);
+        let plain = material_for(MeshKind::Cloth, &skin, None, None);
         assert_eq!(plain.base_color_texture, None);
         assert_eq!(plain.normal_map_texture, None);
         assert!(
@@ -1245,7 +1406,7 @@ mod tests {
 
         // And a cloth atlas never leaks onto another kind.
         for kind in [MeshKind::Skin, MeshKind::Hair, MeshKind::Eye] {
-            let material = material_for(kind, &skin, Some(&cloth));
+            let material = material_for(kind, &skin, Some(&cloth), None);
             assert_ne!(
                 material.base_color_texture,
                 Some(cloth.albedo.clone()),
@@ -1254,14 +1415,210 @@ mod tests {
         }
     }
 
+    /// The material each kind of mesh of a body wearing `extras` drew with.
+    fn worn(extras: Vec<symbios_avatar::Extra>) -> (App, Entity) {
+        let mut app = app();
+        let mut record = AvatarRecord::new("Worn", Archetype::default());
+        record.extras = extras;
+        record.sanitize();
+        let root = app.world_mut().spawn(SpawnAvatar::from(record)).id();
+        app.update();
+        assert!(app.world().get::<AvatarBody>(root).is_some(), "built");
+        (app, root)
+    }
+
+    /// What a body draws that is blended, and whether it casts a shadow.
+    fn veils(app: &mut App) -> Vec<bool> {
+        let mut drawn = app
+            .world_mut()
+            .query::<(&MeshMaterial3d<StandardMaterial>, Has<NotShadowCaster>)>();
+        let world = app.world();
+        let materials = world.resource::<Assets<StandardMaterial>>();
+        drawn
+            .iter(world)
+            .filter(|(material, _)| {
+                materials
+                    .get(&material.0)
+                    .is_some_and(|material| matches!(material.alpha_mode, AlphaMode::Blend))
+            })
+            .map(|(_, shadowless)| !shadowless)
+            .collect()
+    }
+
     #[test]
-    fn a_textured_body_uploads_three_more_images_than_a_plain_one() {
-        let images = |textured: bool| {
+    fn a_sheet_with_no_relief_carries_no_tangents() {
+        // Bevy turns a back face's normal round either where it reads a normal
+        // map or, on a mesh without tangents, at the vertex. A mesh with
+        // tangents and no normal map is turned at neither, and its back is lit
+        // from in front: every wing was grey from behind.
+        let (mut app, _) = worn(vec![
+            symbios_avatar::Extra::new("wings", "dragon"),
+            symbios_avatar::Extra::new("wings", "fairy"),
+        ]);
+        let world = app.world_mut();
+        let mut drawn = world.query::<(&Mesh3d, &MeshMaterial3d<StandardMaterial>)>();
+        let (meshes, materials) = (
+            world.resource::<Assets<Mesh>>(),
+            world.resource::<Assets<StandardMaterial>>(),
+        );
+        let mut sheets = 0;
+        for (mesh, material) in drawn.iter(world) {
+            let (Some(mesh), Some(material)) = (meshes.get(&mesh.0), materials.get(&material.0))
+            else {
+                continue;
+            };
+            if material.double_sided && material.normal_map_texture.is_none() {
+                sheets += 1;
+                assert!(!mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT));
+            }
+        }
+        assert!(sheets >= 3, "hair, feathers and gauze: {sheets} seen");
+    }
+
+    #[test]
+    fn horns_take_their_finish_from_the_sheet_and_wings_of_gauze_are_seen_through() {
+        // #68. A person in nothing of the kind uploads no sheet and draws no
+        // veil; horns read roughness and metal off the sheet, whose factors
+        // are therefore one; a fairy's wings blend, and cast no black shadow.
+        let maps = unmapped();
+        let sheet = FinishMaps {
+            orm: Handle::Uuid(bevy::asset::uuid::Uuid::from_u128(4), default()),
+            glow: Some(Handle::Uuid(
+                bevy::asset::uuid::Uuid::from_u128(5),
+                default(),
+            )),
+        };
+        for kind in [MeshKind::Extra, MeshKind::Veil] {
+            let material = material_for(kind, &maps, None, Some(&sheet));
+            assert_eq!(
+                material.metallic_roughness_texture,
+                Some(sheet.orm.clone()),
+                "{kind:?}"
+            );
+            assert_eq!(material.emissive_texture, sheet.glow, "{kind:?}");
+            assert!((material.perceptual_roughness - 1.0).abs() < f32::EPSILON);
+            assert!((material.metallic - 1.0).abs() < f32::EPSILON);
+            assert_eq!(material.base_color_texture, None, "{kind:?} is painted");
+        }
+        // And the sheet never leaks onto a body.
+        for kind in [
+            MeshKind::Skin,
+            MeshKind::Hair,
+            MeshKind::Cloth,
+            MeshKind::Eye,
+        ] {
+            let material = material_for(kind, &maps, None, Some(&sheet));
+            assert_ne!(
+                material.metallic_roughness_texture,
+                Some(sheet.orm.clone()),
+                "{kind:?}"
+            );
+            assert_eq!(material.emissive_texture, None, "{kind:?}");
+        }
+
+        let (mut plain, _) = worn(Vec::new());
+        assert!(veils(&mut plain).is_empty(), "a plain person wears a veil");
+        let (mut fairy, _) = worn(vec![symbios_avatar::Extra::new("wings", "fairy")]);
+        assert_eq!(veils(&mut fairy), [false], "a fairy's wings, and no shadow");
+    }
+
+    #[test]
+    fn what_moves_by_itself_moves_with_nobody_driving_the_body() {
+        // #68. The stones of a halo go round on a body that holds one pose.
+        let (mut app, root) = worn(vec![symbios_avatar::Extra::new("halo", "stones")]);
+        app.add_systems(Update, stir_avatars.after(apply_avatar_poses));
+        let world = app.world();
+        let body = &world.get::<AvatarBody>(root).expect("built").avatar;
+        let moving: Vec<usize> = body.rig.moving.iter().map(|part| part.joint).collect();
+        assert!(!moving.is_empty(), "nothing on a halo of stones moves");
+        let joints = world.get::<AvatarJoints>(root).expect("joints").0.clone();
+        let turns = |app: &App| -> Vec<Quat> {
+            let turn = |at: &usize| {
+                app.world()
+                    .get::<Transform>(joints[*at])
+                    .expect("a transform")
+                    .rotation
+            };
+            moving.iter().map(turn).collect()
+        };
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(400),
+        ));
+        app.update();
+        let before = turns(&app);
+        app.update();
+        assert!(
+            before
+                .iter()
+                .zip(turns(&app))
+                .any(|(a, b)| a.angle_between(b) > 1e-3),
+            "0.4 s went by and nothing turned"
+        );
+    }
+
+    #[test]
+    fn a_skirt_goes_with_a_leg_nobody_drives() {
+        let mut app = app();
+        app.add_systems(Update, stir_avatars.after(apply_avatar_poses));
+        let mut record = AvatarRecord::new("Skirted", Archetype::default());
+        record.outfit.trousers.style = "longskirt".to_owned();
+        record.outfit.trousers.length = 1.0;
+        let root = app.world_mut().spawn(SpawnAvatar::from(record)).id();
+        app.update();
+        app.update();
+        let world = app.world();
+        let rig = world
+            .get::<AvatarBody>(root)
+            .expect("built")
+            .avatar
+            .rig
+            .clone();
+        let joints = world.get::<AvatarJoints>(root).expect("joints").0.clone();
+        let panels: Vec<usize> = rig
+            .drapes
+            .iter()
+            .flat_map(|drape| &drape.panels)
+            .map(|panel| panel.joints[0])
+            .collect();
+        assert!(!panels.is_empty(), "a long skirt hangs from nothing");
+        let furthest = |app: &App| {
+            panels
+                .iter()
+                .map(|&at| {
+                    let turn = app.world().get::<Transform>(joints[at]);
+                    turn.expect("a transform")
+                        .rotation
+                        .angle_between(Quat::IDENTITY)
+                })
+                .fold(0.0, f32::max)
+        };
+        assert!(furthest(&app) < 0.1, "it hangs down while nobody moves");
+        let mut pose = Pose::rest(&rig);
+        // The left thigh, a third of the way up.
+        pose.rotations[rig.drapes[0].legs[0][0]] = Quat::from_rotation_x(-0.6);
+        app.world_mut().entity_mut(root).insert(AvatarPose(pose));
+        app.update();
+        assert!(
+            furthest(&app) > 0.3,
+            "a thigh came up and the skirt did not"
+        );
+    }
+
+    #[test]
+    fn a_dressed_body_uploads_three_more_images_than_a_bare_one() {
+        let images = |dressed: bool| {
             let mut app = app();
             let mut record = AvatarRecord::new("Worn", Archetype::default());
-            if textured {
-                record.outfit.trousers.texture = symbios_avatar::SurfaceConfig::named("Fabric")
-                    .map(symbios_avatar::GarmentTexture::new);
+            if !dressed {
+                let worn = &mut record.outfit;
+                for garment in [
+                    &mut worn.top,
+                    &mut worn.over,
+                    &mut worn.trousers,
+                    &mut worn.shoes,
+                ] {
+                    garment.style = symbios_avatar::dress::NONE.to_owned();
+                }
             }
             record.sanitize();
             let root = app.world_mut().spawn(SpawnAvatar::from(record)).id();
@@ -1273,7 +1630,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hair_card_is_drawn_from_both_sides_and_nothing_else_is() {
+    fn hair_and_everything_worn_draw_from_both_sides_and_no_body_does() {
         // #46. A lock is a single-sided card turned to face outward, and a
         // culled card vanishes from behind and edge-on: the inside of a
         // curtain, the far side of a lock beside the face. Both fields,
@@ -1282,19 +1639,59 @@ mod tests {
         // being thrown away first. A material with one and not the other draws
         // nothing new, or draws it lit from the wrong side.
         //
-        // And only hair: cards are what the engine documents as single-sided
-        // for a consumer to draw from both sides, and widening it to another
-        // kind would change that kind's look with no sheet to say so.
+        // And the feathers, membranes and petals of #68, which are one sheet
+        // each, and the clothes, whose hems and collars are open. Never a
+        // closed body: its inside would only cost.
         let maps = unmapped();
         for kind in KINDS {
-            let material = material_for(kind, &maps, None);
-            let cards = kind == MeshKind::Hair;
+            let material = material_for(kind, &maps, None, None);
+            let cards = !matches!(kind, MeshKind::Skin | MeshKind::Eye);
             assert_eq!(material.double_sided, cards, "{kind:?} double_sided");
             assert_eq!(
                 material.cull_mode,
                 (!cards).then_some(bevy::render::render_resource::Face::Back),
                 "{kind:?} cull_mode"
             );
+        }
+    }
+
+    #[cfg(feature = "editor")]
+    #[test]
+    fn the_relief_is_lit_from_the_side_the_light_is_on() {
+        // Two conventions meet here and neither is wrong: the relief the
+        // engine paints points its green DOWN the picture, and the tangents
+        // Bevy generates carry a bitangent that points UP it. Unflipped, every
+        // fold of a sleeve and every pore was lit from below, and it took a
+        // person to notice, because a bump lit upside down is a dent.
+        //
+        // So: an upright picture on an upright square, a surface in it that
+        // rises toward the bottom edge, and the normal the shader would light
+        // by, worked out as `apply_normal_mapping` does. It has to lean UP.
+        use bevy::mesh::VertexAttributeValues;
+        use bevy_symbios_texture::normal::{BoundaryMode, height_to_normal};
+        const SIDE: u32 = 8;
+        let rising: Vec<f64> = (0..SIDE * SIDE)
+            .map(|texel| f64::from(texel / SIDE) / f64::from(SIDE))
+            .collect();
+        let relief = height_to_normal(&rising, SIDE, SIDE, 256.0, BoundaryMode::Clamp);
+        let middle = ((SIDE / 2 * SIDE + SIDE / 2) * 4) as usize;
+        let part = |channel: usize| f32::from(relief[middle + channel]) / 127.5 - 1.0;
+
+        let mut square = Mesh::from(Rectangle::new(1.0, 1.0));
+        square.generate_tangents().expect("a square has tangents");
+        let Some(VertexAttributeValues::Float32x4(tangents)) =
+            square.attribute(Mesh::ATTRIBUTE_TANGENT)
+        else {
+            panic!("no tangents");
+        };
+        let along = Vec4::from_array(tangents[0]);
+        let across = along.w * Vec3::Z.cross(along.truncate());
+        let maps = unmapped();
+        for kind in [MeshKind::Skin, MeshKind::Cloth] {
+            let flips = material_for(kind, &maps, Some(&maps), None).flip_normal_map_y;
+            let green = if flips { -part(1) } else { part(1) };
+            let lit = part(0) * along.truncate() + green * across + part(2) * Vec3::Z;
+            assert!(lit.y > 0.3, "{kind:?} is lit by {lit}");
         }
     }
 
@@ -1307,7 +1704,7 @@ mod tests {
         // nothing else on a body has a silhouette of its own to cut.
         let maps = unmapped();
         for kind in KINDS {
-            let material = material_for(kind, &maps, None);
+            let material = material_for(kind, &maps, None, None);
             let cards = kind == MeshKind::Hair;
             let cut = match material.alpha_mode {
                 AlphaMode::Mask(at) => (at - 0.5).abs() < 1e-6,
@@ -1318,7 +1715,8 @@ mod tests {
                 "{kind:?} alpha_mode is {:?}",
                 material.alpha_mode
             );
-            if !cards {
+            // A veil is the one kind seen through, and it is blended (#68).
+            if !cards && kind != MeshKind::Veil {
                 assert!(
                     matches!(material.alpha_mode, AlphaMode::Opaque),
                     "{kind:?} alpha_mode is {:?}",
@@ -1377,15 +1775,6 @@ mod tests {
         (plain, skins)
     }
 
-    /// Whether a material samples a painted atlas: the skin's own, here,
-    /// since the default record wears no textured garment.
-    fn samples_the_atlas(material: &StandardMaterial) -> bool {
-        material
-            .base_color_texture
-            .as_ref()
-            .is_some_and(|texture| *texture != STRAND_MASK)
-    }
-
     #[test]
     fn the_skin_takes_the_skin_material_where_the_world_has_its_store() {
         // #64. Where the app registered `SkinMaterial`, every skin mesh is
@@ -1400,11 +1789,11 @@ mod tests {
         let (plain, skins) = drawn_materials(&mut app);
         assert_eq!(skins.len(), skin, "skin meshes on the skin material");
         assert!(
-            skins.iter().all(samples_the_atlas),
+            skins.iter().all(|m| is_skin(app.world(), m)),
             "a skin material's base does not sample the atlas"
         );
         assert!(
-            !plain.iter().any(samples_the_atlas),
+            !plain.iter().any(|m| is_skin(app.world(), m)),
             "a skin mesh kept a plain material"
         );
         let budget = app
@@ -1429,17 +1818,16 @@ mod tests {
             "a mesh with two materials"
         );
         // Hair, cloth and eyes as before: the hair still cut out of the strand
-        // mask from both sides, and nothing else.
+        // mask, and only it and the clothes drawn from both sides.
         let hair = plain
             .iter()
-            .filter(|m| m.base_color_texture.as_ref() == Some(&STRAND_MASK))
+            .filter(|m| m.base_color_texture.as_ref() == Some(&STRANDS))
             .count();
         assert_eq!(hair, 2, "the near and far hair share one plain material");
-        assert!(
-            plain
-                .iter()
-                .all(|m| m.double_sided == (m.base_color_texture.as_ref() == Some(&STRAND_MASK)))
-        );
+        assert!(plain.iter().all(|m| {
+            let hair = m.base_color_texture.as_ref() == Some(&STRANDS);
+            m.double_sided == (hair || is_cloth(app.world(), m))
+        }));
     }
 
     #[test]
@@ -1456,7 +1844,8 @@ mod tests {
         );
         let (plain, skins) = drawn_materials(&mut app);
         assert!(skins.is_empty());
-        assert_eq!(plain.iter().filter(|m| samples_the_atlas(m)).count(), skin);
+        let painted = plain.iter().filter(|m| is_skin(app.world(), m)).count();
+        assert_eq!(painted, skin);
     }
 
     #[test]
@@ -1474,7 +1863,7 @@ mod tests {
             let skin: Vec<_> = plain
                 .iter()
                 .chain(&skins)
-                .filter(|m| samples_the_atlas(m))
+                .filter(|m| is_skin(app.world(), m))
                 .collect();
             assert!(!skin.is_empty(), "registered {registered}: no skin drawn");
             for material in skin {
@@ -1493,7 +1882,7 @@ mod tests {
             (MeshKind::Cloth, plain),
             (MeshKind::Eye, plain),
         ] {
-            let got = material_for(kind, &maps, None).reflectance;
+            let got = material_for(kind, &maps, None, None).reflectance;
             assert!((got - wanted).abs() < 1e-6, "{kind:?} reflects at {got}");
         }
         // The F0 the number is for, by Bevy's own map (bevy_pbr
@@ -1519,7 +1908,7 @@ mod tests {
         // strength above zero.
         let maps = unmapped();
         for kind in KINDS {
-            let strength = material_for(kind, &maps, None).anisotropy_strength;
+            let strength = material_for(kind, &maps, None, None).anisotropy_strength;
             assert!(
                 strength <= 0.0,
                 "{kind:?} asks for anisotropy at {strength}"
