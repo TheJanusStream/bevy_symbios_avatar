@@ -162,53 +162,11 @@ fn converted(source: &PolyMesh, relief: bool) -> Mesh {
     }
 
     // A normal-mapped material needs tangents, and Bevy will not invent them
-    // at draw time. A mesh whose UVs defeat mikktspace keeps its smooth normals
-    // and says so, rather than shipping a broken frame.
+    // at draw time.
     if relief && source.uvs.len() == vertices {
-        match mesh.generate_tangents() {
-            Ok(()) => repair_tangents(&mut mesh),
-            Err(error) => bevy::log::warn!("skin tangents could not be generated: {error}"),
-        }
+        crate::tangents::generate(&mut mesh);
     }
     mesh
-}
-
-/// Replaces tangents that cannot carry a normal map.
-///
-/// The lids are built after the atlas is packed and sample a single texel, so
-/// their triangles span no UV area — and mikktspace, unlike the engine
-/// renderer's `tangent_frame`, has no fallback for a frame divided by nothing:
-/// the shipped body came back with four tangents the shader could not light,
-/// and each drew as a flat grey shard on a cheek.
-///
-/// Any unit vector perpendicular to the vertex normal is a correct repair,
-/// not merely a safe one: a triangle with no UV area samples one texel
-/// forever, the engine's normal map is flat wherever nothing was painted, and
-/// a flat sample leaves the smooth normal untouched whatever frame carries it.
-fn repair_tangents(mesh: &mut Mesh) {
-    let normals: Vec<bevy::math::Vec3> = match mesh.attribute(Mesh::ATTRIBUTE_NORMAL) {
-        Some(VertexAttributeValues::Float32x3(normals)) => normals
-            .iter()
-            .map(|normal| bevy::math::Vec3::from_array(*normal).normalize_or_zero())
-            .collect(),
-        _ => return,
-    };
-    let Some(VertexAttributeValues::Float32x4(tangents)) =
-        mesh.attribute_mut(Mesh::ATTRIBUTE_TANGENT)
-    else {
-        return;
-    };
-    for (slot, tangent) in tangents.iter_mut().enumerate() {
-        let along = bevy::math::Vec3::new(tangent[0], tangent[1], tangent[2]);
-        let normal = normals.get(slot).copied().unwrap_or(bevy::math::Vec3::Y);
-        let broken = !along.is_finite()
-            || along.length_squared() < 0.25
-            || along.normalize_or_zero().dot(normal).abs() > 0.99;
-        if broken {
-            let fixed = normal.any_orthonormal_vector();
-            *tangent = [fixed.x, fixed.y, fixed.z, 1.0];
-        }
-    }
 }
 
 /// One of the engine's sRGB colours, as the linear RGBA Bevy's vertex colours
@@ -506,12 +464,12 @@ mod tests {
 
     #[test]
     fn every_tangent_can_carry_a_normal_map() {
-        // The lids are built after the atlas is packed and sample one texel,
-        // so their triangles span no UV area — and mikktspace, unlike the
-        // engine renderer's tangent_frame, has no honest fallback for that:
-        // it hands the shader a frame that collapses fragment lighting into
-        // flat grey shards at the lids (#23). Every tangent must be finite,
-        // unit-ish, and off the normal's own axis.
+        // A lid sampled one texel, so its triangles spanned no UV area, and
+        // mikktspace has no honest fallback for that: it handed the shader a
+        // frame that collapses fragment lighting into flat grey shards at the
+        // lids (#23). A vertex no face gives a tangent to takes any direction
+        // across its normal instead. Every tangent must be finite, unit-ish,
+        // and off the normal's own axis.
         let avatar = avatar();
         let body = avatar
             .drawn(0.0)

@@ -169,6 +169,7 @@ pub mod ground;
 pub mod skin_material;
 pub mod spawn;
 pub mod strips;
+mod tangents;
 
 pub use animator::{
     Animator, AnimatorPlugin, Beat, Clips, Flying, GaitKind, adopt_bodies, floor_tilt,

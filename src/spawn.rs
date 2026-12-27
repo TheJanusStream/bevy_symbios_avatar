@@ -749,7 +749,7 @@ fn material_for(
         emissive_texture: glow,
         normal_map_texture: maps.map(|maps| maps.normal.clone()),
         // The engine's relief points its green down the picture, and the
-        // tangents Bevy generates have their bitangent point up it: without
+        // tangents Bevy means have their bitangent point up it: without
         // this every wrinkle, pore and fold is lit from below. Held by
         // `the_relief_is_lit_from_the_side_the_light_is_on`.
         flip_normal_map_y: true,
@@ -1660,7 +1660,7 @@ mod tests {
     fn the_relief_is_lit_from_the_side_the_light_is_on() {
         // Two conventions meet here and neither is wrong: the relief the
         // engine paints points its green DOWN the picture, and the tangents
-        // Bevy generates carry a bitangent that points UP it. Unflipped, every
+        // Bevy means carry a bitangent that points UP it. Unflipped, every
         // fold of a sleeve and every pore was lit from below, and it took a
         // person to notice, because a bump lit upside down is a dent.
         //
@@ -1678,7 +1678,7 @@ mod tests {
         let part = |channel: usize| f32::from(relief[middle + channel]) / 127.5 - 1.0;
 
         let mut square = Mesh::from(Rectangle::new(1.0, 1.0));
-        square.generate_tangents().expect("a square has tangents");
+        crate::tangents::generate(&mut square);
         let Some(VertexAttributeValues::Float32x4(tangents)) =
             square.attribute(Mesh::ATTRIBUTE_TANGENT)
         else {

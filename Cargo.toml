@@ -1,6 +1,6 @@
 [package]
 name = "bevy_symbios_avatar"
-version = "0.30.0"
+version = "0.30.1"
 edition = "2024"
 authors = ["Janus"]
 description = "Bevy integration for parametric avatars on atproto."
@@ -43,10 +43,11 @@ required-features = ["editor", "builtin-clips"]
 # are additive, so a library asking for bevy's `default` hands every consumer the
 # whole engine back - windowing, audio, UI, text, gilrs - whether it draws with
 # them or not. The application asks for those; this crate asks for assets and the
-# log, the mesh, image and tangent code a body's upload is made of, and the
-# renderer and the PBR materials it is drawn with (`bevy_render` pulls
-# `bevy_extract` itself). The viewer example, a dev-dependency below, asks for
-# the rest.
+# log, the mesh and image code a body's upload is made of, and the renderer and
+# the PBR materials it is drawn with (`bevy_render` pulls `bevy_extract`
+# itself). Not for mikktspace: `src/tangents.rs` makes a body's tangents, and the
+# tests that hold them against it have it through the viewer example's Bevy, a
+# dev-dependency below, which asks for the rest.
 bevy = { version = "0.20", default-features = false, features = [
     "bevy_asset",
     "bevy_log",
@@ -54,7 +55,6 @@ bevy = { version = "0.20", default-features = false, features = [
     "bevy_pbr",
     "bevy_mesh",
     "bevy_image",
-    "bevy_mikktspace",
 ] }
 
 # Pinned to one minor line rather than tracked loosely. This crate exists to be
