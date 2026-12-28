@@ -67,7 +67,7 @@ editor is — so anything that decides what to do with a body has to run after t
 set that could have removed it. Systems of your own that touch avatars belong in
 these sets rather than in bare `Update`.
 
-### Hair: cut on people, two families on everybody else
+### Hair: a cut on people, a mane on animals
 
 A person's hair is a cut: a closed, modelled shape for the scalp, the brows, the
 moustache, the chin and the flanks, named in the record and offered in the
@@ -76,18 +76,18 @@ engine's strand image, with a mip chain, and shares between every head: the
 engine colours the vertices, the image carries the strands, so a head of hair is
 one mesh, one material and no texture of its own.
 
-Beasts and winged bodies keep the engine's strand cards and its helmet solids.
-`spawn_avatar` asks each body which image its hair is drawn with, so the two
-kinds of body stand side by side without either knowing.
+An animal's mane and the brush of its tail are solid locks through the same
+image. The rest of its coat is painted on its skin and stands off it in layers
+of fur near a camera, and a bird's feathers are part of its skin's mesh, so a
+bird draws no hair at all.
 
 **A style name this build does not know draws nothing for that region**, is kept
 and written back, and the editor says so beside the region.
 
 **A body can carry a far tier of hair, and draws exactly one tier at a time.**
-`SpawnAvatar::from` asks the engine for one (`AvatarConfig::far_hair`): the scalp
-as a coarse smooth solid, the facial cards as they are, built outside
-`Avatar::meshes`. `spawn_avatar` draws it as one more entity with the near hair's
-own material and skin, marks both with `HairTier`, and gives each a
+`SpawnAvatar::from` asks the engine for one (`AvatarConfig::far_hair`): the same
+hair in fewer and simpler locks, built outside `Avatar::meshes`. `spawn_avatar`
+draws it as one more entity with the near hair's own material and skin, marks both with `HairTier`, and gives each a
 `VisibilityRange`, so the camera's distance picks which one draws and the draw
 count does not move. A config built by hand gets a far tier only if it asks.
 
@@ -224,7 +224,7 @@ App::new()
 
 The resource is the whole control surface: the gait pattern and its cadence,
 pace and phase; a swim or a leap instead of the walk and a gesture over it;
-a winged body's flight; baked clips, layered or not; the ground's grade and camber, a turn rate and a
+a bird's or a bat's flight; baked clips, layered or not; the ground's grade and camber, a turn rate and a
 travel heading; blinking, a held lid closure, speech, a held jaw angle, a resting
 expression and a held viseme; where the gaze is aimed and how far the chain may
 turn; and, as readouts, how far the footing solve had to move the feet and how
@@ -247,24 +247,27 @@ rebuilds while it sits is drawn sitting from its first frame, so a sitting
 beast can be tuned as it sits.
 
 **The gesture row is the body's own roster** (`gesture::roster`): a person's, a
-beast's, or a winged body's by its family - a bird's Perch and Roost, a bat's
-Rest and a glider's Curl, which are states as a beast's sit is, and their
-Preen or Groom, Wing Stretch or Stretch, Shake and Head Tilt.
+beast's, or that of what flies - a bird's Perch, Roost and One Leg, a bat's Rest
+and a glider's Curl, which are states as a beast's sit is; their Preen or Groom,
+Wing Stretch or Stretch, Shake and Head Tilt; and a bird's Peck, Call and
+Display.
 
-**A winged body flies from the flight row**: a mode (take off, flap, glide,
+**What flies does so from the flight row** - a bird, a bat and a glider, a beast
+with wings on its back, and the eastern dragon, which winds through the air with
+none: a mode (take off, flap, glide,
 soar, dive, flare, land), the air speed past it or the walk's, its own beat or
 a host's at a rate of its own (with a "beat early" the engine catches up on),
 the time to contact a flare reads, and whether it carries itself - hovering,
 risen by its takeoff - or is carried in place, a carriage the flight's alone
-that no walk, leap, person or beast reads. The window hands the flight on as a
+that nothing else reads. The window hands the flight on as a
 host does, by the driver's report: a takeoff into a flap two beats after its
 feet leave the ground, and a landing back to the ground once the driver
 reports it settled. Under the controls is what the driver posed: the mode in
 effect, the beat and the wings. The host beat's slider runs from half to twice
 the body's own rate, all of which the engine catches. A flight plays no rest
 and no emote, so the gesture row is disabled while one flies, the reason
-painted beside it. A person's or a beast's flight row is drawn disabled, with the reason
-beside it. `Drive::flight` carries the same flight for a body an application
+painted beside it. The flight row of whoever cannot fly is drawn disabled, with
+the reason beside it. `Drive::flight` carries the same flight for a body an application
 drives.
 
 The two ground controls are two axes rather than one because a plane has two:
@@ -292,15 +295,18 @@ sources and the clip's root travel taken out so the two stay comparable.
 `AvatarRecord` can carry: on a person 162 of them plus one whole-number count,
 across archetype, composites, skin, eyes, face, five hair regions, four
 garments, name, seed and the per-category locks a re-roll honours, with nine
-more for every extra the body wears, and on a quadruped its own
-body, face and coat in place of the person's. A winged body - a bird, a bat, a
-glider or a cross - has its family, its size and six axes, a bird's beak and
-disc, and the surface its leading family wears: a bird's plumage (a colour per
-feather tract, a pattern, a gloss and the engine's owl, crow, parrot and
-songbird presets) or a bat's or a glider's coat, which shows its family's own
-until one is picked. Drag one and the body follows. A
-test pins the exact count, so an axis added to the record cannot quietly miss the
-panel.
+more for every extra the body wears. An animal has a page of its own: its
+species, picked in rows by family (on four legs, with scales, birds, bats and
+gliders), another of the family to cross it with, how young it is, up to eleven
+sliders that say how it differs from its species, how many heads and tails, and
+the coat it wears with any colour of its own over it. **What does nothing on a
+species is not shown**: a bird has a beak where a beast has a muzzle, a crest
+only if its species has one, a plumage out of the birds', and one head; a lizard
+has scales and a salamander a skin, and neither has ears or fur; an elephant has
+a skin and ears. Of a piece it wears only what does something there is offered,
+too: a trunk is of the animal's own skin and has no colour to pick. Drag one and
+the body follows. A test pins the exact count of a person's, and others build every
+species to hold the panel to what it shows and leaves out of an animal's.
 
 It is not a debug panel, and two rules are what keep it from becoming one.
 
@@ -325,7 +331,7 @@ rather than on the frame. With the panel open and nothing moving it costs 0.1 ms
 a frame.
 
 The panel is composed from public per-section functions - `identity`,
-`composite_axes`, `body_axes`, `skin_axes`, `coat_axes`, `fur_axes`, `eye_axes`,
+`composite_axes`, `body_axes`, `skin_axes`, `coat_axes`, `eye_axes`,
 `face_axes`, `hair_axes`, `outfit_axes`, `extra_axes` - and those, not the panel, are the
 reuse surface. A host with its own window, theme, undo and rebuild pipeline
 calls the sections against its own record and owes this module nothing else. See
@@ -341,8 +347,8 @@ them adds `EguiPlugin` alongside these plugins, as the viewer does.
 ```text
 cargo run --release -F builtin-clips --example viewer
 cargo run --release -F builtin-clips --example viewer -- --seed 7
-cargo run --release -F builtin-clips --example viewer -- --quadruped
-cargo run --release -F builtin-clips --example viewer -- --winged --family bat
+cargo run --release -F builtin-clips --example viewer -- --animal "eagle owl"
+cargo run --release -F builtin-clips --example viewer -- --animal raven --fly takeoff
 cargo run --release -F builtin-clips --example viewer -- --shot body.png
 cargo run --release -F builtin-clips --example viewer -- --scalp bun 0.8 --chin sculpted
 ```

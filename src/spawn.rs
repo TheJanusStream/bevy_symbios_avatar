@@ -24,18 +24,23 @@
 //! **A body's hair can have two tiers, and only one draws at a time** (#48).
 //! Asked for with [`AvatarConfig::far_hair`], the engine builds a far tier beside
 //! the near hair and hands it back outside [`Avatar::meshes`]. On a person it is
-//! the scalp as one smooth low-poly solid, the facial cards as they are; on a
-//! maned beast (since symbios-avatar 0.19.2) it is the fur's cards as they are
-//! with the mane's solid on a far coarser grid, 560 triangles against the near
-//! solid's 2,016 (#55). A maneless beast has no far tier: its cards are what it
-//! draws at every distance. Where there is one, it becomes one more entity here,
-//! with the near hair's own material and skin, and the two carry a
-//! [`VisibilityRange`] each so the camera's distance picks which one draws: see
-//! [`HairLod`]. A body built without a far tier draws its hair at every distance,
+//! the same hair in fewer and simpler locks. An animal has none: a mane is drawn
+//! as it is at every distance, and feathers are part of a bird's skin. Where there
+//! is one, it becomes one more entity here, with the near hair's own material and
+//! skin, and the two carry a [`VisibilityRange`] each so the camera's distance
+//! picks which one draws: see [`HairLod`]. A body built without a far tier draws its hair at every distance,
 //! exactly as before.
 //!
 //! **An animal with a pelt stands in its painted skin**, and what comes near a
-//! camera is dressed in layers of standing fur besides: see [`crate::fur`].
+//! camera is dressed in layers of standing fur besides: see [`crate::fur`]. A
+//! bird has no pelt and no fur. Its feathers are sheets in the one mesh with its
+//! body, painted on the skin's sheet, so the skin's own material draws them, and
+//! on a bird it draws both sides: a covert is woven from above alone, and where a
+//! wing opens it is seen from below. A bat's or a glider's wing is a sheet of
+//! its own, drawn from both sides like everything a body wears. What has scales
+//! has no pelt either: scales, crests, gills and feelers are in its skin, each of
+//! them closed, so it is drawn from outside alone. A dragon's leather wings are
+//! worn.
 
 use bevy::asset::uuid_handle;
 use bevy::camera::visibility::VisibilityRange;
@@ -309,9 +314,10 @@ pub fn spawn_avatar(
             .collect::<Vec<_>>(),
     ));
 
-    // An animal's painted hair is as fine as the sheet's texels, and it alone
-    // comes with the sheet in smaller sizes too, which go up as a cloth's do.
-    let [albedo, normal, orm] = if avatar.pelt.is_some() {
+    // An animal's painted hair and a bird's barbs are as fine as the sheet's
+    // texels, so theirs comes in smaller sizes too, which go up as a cloth's do.
+    // A person's skin comes in the one size.
+    let [albedo, normal, orm] = if avatar.skin.mip_level_count > 1 {
         cloth_images(&avatar.skin)
     } else {
         let map = &avatar.skin;
@@ -343,13 +349,16 @@ pub fn spawn_avatar(
         orm: images.add(orm_image(sheet)),
         glow: glow_image(sheet).map(|glow| images.add(glow)),
     });
-    // Uploaded by the first body, and every body after it samples that one: one
-    // image for everything that wears cards, one for every person.
-    let strands = strands_of(&avatar);
-    if !images.contains(&strands) {
+    // Uploaded by the first body with hair, and every body after it samples that
+    // one. A bird has none and uploads nothing.
+    let haired = avatar
+        .meshes
+        .iter()
+        .any(|drawn| drawn.kind == MeshKind::Hair);
+    if haired && !images.contains(&STRANDS) {
         let image = strand_mask_image(avatar.strand_mask());
-        if let Err(error) = images.insert(&strands, image) {
-            warn!("the strand mask did not upload, so hair draws without it: {error}");
+        if let Err(error) = images.insert(&STRANDS, image) {
+            warn!("the picture of single hairs did not upload, so hair draws without it: {error}");
         }
     }
     // The body's own meshes, then the eyes, rather than the one list
@@ -362,13 +371,21 @@ pub fn spawn_avatar(
         joints: joints.clone(),
     };
     let lod = HairLod::default();
+    // Wings and no pelt: a bird, whose feathers are part of its skin.
+    let feathered = avatar.rig.wings.is_some() && avatar.pelt.is_none();
     let mut hair = None;
     for drawn in avatar.meshes.iter().chain(&eyes) {
         let mut base = material_for(drawn.kind, &atlas, cloth.as_ref(), finish.as_ref());
-        if drawn.kind == MeshKind::Hair {
-            base.base_color_texture = Some(strands.clone());
-        }
         if drawn.kind == MeshKind::Skin {
+            // A closed body is drawn from outside alone. A bird's is closed too,
+            // but the feathers on it are sheets, and the small ones have no
+            // underside of their own: with their backs dropped, an owl that beats
+            // its wings has holes along the front of them, a tenth of what is
+            // seen of it from behind.
+            if feathered {
+                base.double_sided = true;
+                base.cull_mode = None;
+            }
             // The skin's material is the world's to choose (#64): see above.
             let mut own = mesh_of(drawn);
             if let Some(pelt) = &avatar.pelt {
@@ -560,33 +577,13 @@ pub fn stir_avatars(
     }
 }
 
-/// The engine's strand mask, as the one image every hair material samples
-/// (#47).
+/// The engine's image of single hairs, which every hair material samples (#47,
+/// #68): a person's hair, an animal's mane and the brush of its tail.
 ///
-/// **A fixed handle, filled by the first body to spawn.** The engine paints one
-/// mask for every avatar a process builds, and uploading it per body would put
-/// the same quarter of a megabyte on the GPU again for every body in a scene.
-const STRAND_MASK: Handle<Image> = uuid_handle!("5d0a3c1e-8f47-4b2a-9e6d-7c3f1a9b2e84");
-
-/// The same for people, whose locks are solid and are drawn through the single
-/// hairs along them (#68).
+/// **A fixed handle, filled by the first body with hair.** The engine paints one
+/// for every avatar a process builds, and uploading it per body would put the
+/// same picture on the GPU again for every body in a scene.
 const STRANDS: Handle<Image> = uuid_handle!("b1f6d0a7-2c95-4e13-8a40-3d7e92c5f168");
-
-/// Which of the two images `avatar` draws its hair through. The engine says, by
-/// which one it hands over.
-fn strands_of(avatar: &Avatar) -> Handle<Image> {
-    if std::ptr::eq(avatar.strand_mask(), symbios_avatar::strand_mask()) {
-        STRAND_MASK
-    } else {
-        STRANDS
-    }
-}
-
-/// The alpha below which a hair card is not drawn.
-///
-/// Half, which is where the engine's own renderer cuts its cards, so the two
-/// instruments draw the same locks.
-const STRAND_CUT: f32 = 0.5;
 
 /// Skin's reflectance: an F0 of 2.8%, against the 4% of Bevy's default 0.5
 /// (#64).
@@ -602,7 +599,7 @@ const STRAND_CUT: f32 = 0.5;
 /// **Not lower, because of where Bevy draws a line.** Under an F0 of 2% Bevy
 /// treats the reflectance as pre-baked specular occlusion and lowers the
 /// Fresnel term's grazing value with it (`render/pbr_lighting.wesl`
-/// 319-323), which is how the hair's 0.25 in `material_for` quiets a card's
+/// 319-323), which is how the hair's 0.25 in `material_for` quiets a lock's
 /// edge. 0.42 keeps skin's own grazing sheen whole, and leaves the cavities
 /// to the skin material's occlusion, which takes F0 below that line only
 /// where the engine baked a texel more than about 28% occluded
@@ -646,13 +643,12 @@ struct FinishMaps {
 /// which adds specular occlusion from the very occlusion texture bound here.
 /// Every field below holds on both paths.
 ///
-/// **Hair is the one kind drawn from both sides, and that is the engine's
-/// contract rather than an opinion here** (#46). The engine builds a lock as a
-/// single-sided card turned to face outward, and its hair loft says in as many
-/// words that a consumer draws cards with a double-sided material - its own
-/// software renderer is two-sided by construction. Culled, a card seen from
-/// behind or edge-on simply was not there: the inside of a hanging curtain,
-/// the far side of the locks beside a face, the back of a beard's rim.
+/// **Hair is drawn from both sides, and that is the engine's contract rather
+/// than an opinion here** (#46). A lock is open where it is rooted and at some
+/// of its ends, on a person's head and in a mane alike, and the engine's own
+/// software renderer is two-sided by construction. Culled, a lock seen from
+/// inside simply was not there: the inside of a hanging curtain, the far side
+/// of the locks beside a face, the back of a beard's rim.
 ///
 /// **And nothing asks for anisotropy**, though hair carries tangents and a
 /// highlight along the strands is what anisotropy is for. Bevy 0.19 and 0.20 build the
@@ -663,13 +659,10 @@ struct FinishMaps {
 /// past WebGL2's sixteen for an app whose own materials already sit at the
 /// ceiling.
 ///
-/// **Hair is also the one kind cut out of an image, and the image is the
-/// engine's** (#47). A card is a rectangle, and a row of card ends is a picket
-/// fence. The engine paints a strand mask - white, so the vertex colour still
-/// carries every tone, with each lock's silhouette in its alpha - and lanes
-/// every card's UVs into it. Masked rather than blended: a mask needs no
-/// sorting, and Bevy's shadow pass honours it, so a card casts its lock's
-/// shadow and not its rectangle's.
+/// **Hair is drawn through the engine's image of single hairs** (#47, #68),
+/// light and dark along the lock, over the colour on its vertices. The image is
+/// opaque and so is the material: a lock is as wide as its mesh, and nothing is
+/// cut out of it.
 ///
 /// **What a person wears that no body grows is drawn from both sides too**
 /// (#68): a feather, a membrane and a petal are one sheet each. Its finish
@@ -703,7 +696,7 @@ fn material_for(
         // paints metal into the map; every other skin paints none (#68).
         (MeshKind::Skin, _) => (1.0, SKIN_REFLECTANCE, 1.0),
         // **Roughness is the software renderer's own hair finish** (#46).
-        // 0.35 had no provenance and put a plastic stripe on every flat card.
+        // 0.35 had no provenance and put a plastic stripe on every flat lock.
         // On a sheet of nine heads each turned through five views, 0.35 read
         // as plastic and 0.7 as matte grey on black hair; with the reflectance
         // below, 0.50, 0.55 and 0.60 all read as hair. 0.52 is the engine
@@ -712,8 +705,8 @@ fn material_for(
         //
         // **Reflectance is the half the double-sided material made
         // necessary.** Bevy's fill light reflects most at a grazing angle, and
-        // a card seen edge-on is nothing but a grazing angle: at the default
-        // 0.5, every card drawn from behind wore a blue-grey veil, which
+        // a flat lock seen edge-on is nothing but a grazing angle: at the default
+        // 0.5, every lock drawn from behind wore a blue-grey veil, which
         // turning the fill off removed and no roughness up to 0.7 did. Below
         // an F0 of 2% Bevy extinguishes that reflection (the pre-baked
         // specular occlusion in its ambient light); 0.25 is an F0 of 1%, which
@@ -739,10 +732,9 @@ fn material_for(
         (MeshKind::Extra | MeshKind::Veil, _) if finish.is_some() => (1.0, plain.reflectance, 1.0),
         (MeshKind::Extra | MeshKind::Veil, _) => (0.5, plain.reflectance, 0.0),
     };
-    let cards = matches!(kind, MeshKind::Hair);
     // A hem, a cuff and a collar are open edges, and what shows through them is
     // the inside of the cloth.
-    let sheets = cards || worn || matches!(kind, MeshKind::Cloth);
+    let sheets = worn || matches!(kind, MeshKind::Hair | MeshKind::Cloth);
     let glow = maps
         .and_then(|maps| maps.glow.clone())
         .or_else(|| finish.and_then(|finish| finish.glow.clone()));
@@ -756,11 +748,10 @@ fn material_for(
             Color::WHITE
         },
         base_color_texture: match kind {
-            MeshKind::Hair => Some(STRAND_MASK),
+            MeshKind::Hair => Some(STRANDS),
             _ => maps.map(|maps| maps.albedo.clone()),
         },
         alpha_mode: match kind {
-            MeshKind::Hair => AlphaMode::Mask(STRAND_CUT),
             MeshKind::Veil => AlphaMode::Blend,
             _ => plain.alpha_mode,
         },
@@ -784,7 +775,7 @@ fn material_for(
         perceptual_roughness: roughness,
         reflectance,
         metallic,
-        // Both halves of drawing a card from behind: `double_sided` turns a
+        // Both halves of drawing a sheet from behind: `double_sided` turns a
         // back face's normal round to the viewer, and `cull_mode` is what stops
         // the rasteriser discarding the face before that can matter.
         double_sided: sheets,
@@ -1169,13 +1160,13 @@ mod tests {
             .is_some_and(|image| image.width() != image.height())
     }
 
-    /// Whether a material is painted from the skin's atlas: not the strand
-    /// mask, and not the clothes' own.
+    /// Whether a material is painted from the skin's atlas: not the image of
+    /// single hairs, and not the clothes' own.
     fn is_skin(world: &World, material: &StandardMaterial) -> bool {
         material
             .base_color_texture
             .as_ref()
-            .is_some_and(|texture| ![STRAND_MASK, STRANDS].contains(texture))
+            .is_some_and(|texture| *texture != STRANDS)
             && !is_cloth(world, material)
     }
 
@@ -1226,9 +1217,9 @@ mod tests {
     }
 
     #[test]
-    fn the_strand_mask_is_uploaded_once_for_every_body() {
+    fn the_single_hairs_are_uploaded_once_for_every_body() {
         // #47. One image for the app, not one per body: the engine paints a
-        // single mask for every avatar a process builds. Counted as what a
+        // single one for every avatar a process builds. Counted as what a
         // second body adds, because Bevy's image plugin keeps images of its own
         // in the same store: three for its skin and three for its clothes.
         let mut app = app();
@@ -1243,7 +1234,6 @@ mod tests {
             images.len() - one
         );
         let drawn = images.get(&STRANDS).map(|image| image.data.clone());
-        assert!(!images.contains(&STRAND_MASK), "nobody here wears cards");
         let mut bodies = app.world_mut().query::<&AvatarBody>();
         let body = bodies.iter(app.world()).next().expect("a body");
         assert_eq!(
@@ -1653,11 +1643,261 @@ mod tests {
         assert_eq!(images(true), images(false) + 3);
     }
 
+    /// An animal of the species called `name`, spawned as the game spawns one,
+    /// and what each of its entities draws, by the engine's kind of it: the mesh
+    /// as uploaded and its material. The skin first, then what the engine lists.
+    fn stood(app: &mut App, name: &str) -> (Entity, Vec<(MeshKind, Mesh, StandardMaterial)>) {
+        let species = symbios_avatar::animal::species::named(name).expect("a species");
+        let own = Archetype::Animal(symbios_avatar::AnimalParams::of(species));
+        // Where a plugin would put it, so that one without fur has none by itself.
+        app.init_asset::<crate::fur_material::FurMaterial>();
+        let request = SpawnAvatar::from(AvatarRecord::new(name, own));
+        let root = app.world_mut().spawn(request).id();
+        app.update();
+        let world = app.world();
+        let body = world.get::<AvatarBody>(root).expect("an animal builds");
+        let drawn = body.avatar.drawn(0.0);
+        let kinds: Vec<MeshKind> = drawn.iter().map(|drawn| drawn.kind).collect();
+        let children = world.get::<Children>(root).expect("children");
+        let meshes = world.resource::<Assets<Mesh>>();
+        let materials = world.resource::<Assets<StandardMaterial>>();
+        let shown: Vec<_> = children
+            .iter()
+            .filter_map(|child| {
+                let mesh = meshes.get(&world.get::<Mesh3d>(child)?.0)?;
+                let material = world.get::<MeshMaterial3d<StandardMaterial>>(child)?;
+                Some((mesh.clone(), materials.get(&material.0)?.clone()))
+            })
+            .collect();
+        assert_eq!(
+            shown.len(),
+            kinds.len(),
+            "{name} draws what the engine lists"
+        );
+        let shown = kinds
+            .into_iter()
+            .zip(shown)
+            .map(|(kind, (mesh, material))| (kind, mesh, material))
+            .collect();
+        (root, shown)
+    }
+
+    /// How many sizes the image of a material's slot came in.
+    fn sizes(app: &App, slot: Option<&Handle<Image>>) -> u32 {
+        let images = app.world().resource::<Assets<Image>>();
+        let image = images.get(slot.expect("a map")).expect("uploaded");
+        image.texture_descriptor.mip_level_count
+    }
+
+    /// A bird is its skin and its eyes. Its feathers are in the skin's mesh with
+    /// tangents for the barbs, on a sheet in every size, and what glows on it
+    /// does; and there is no fur on it and no image of hair for it.
+    #[test]
+    fn a_bird_is_drawn_as_one_skin_with_its_feathers_on() {
+        for (name, glows) in [("raven", false), ("eagle owl", false), ("phoenix", true)] {
+            let mut app = app();
+            let (root, shown) = stood(&mut app, name);
+            let kinds: Vec<_> = shown.iter().map(|(kind, ..)| *kind).collect();
+            assert!(
+                kinds[0] == MeshKind::Skin && kinds[1..].iter().all(|kind| *kind == MeshKind::Eye),
+                "{name}: {kinds:?}"
+            );
+            let (_, mesh, material) = &shown[0];
+            assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT), "{name}");
+            for slot in [
+                &material.base_color_texture,
+                &material.normal_map_texture,
+                &material.metallic_roughness_texture,
+            ] {
+                assert!(sizes(&app, slot.as_ref()) > 1, "{name}: one size");
+            }
+            assert_eq!(material.emissive_texture.is_some(), glows, "{name}");
+            if glows {
+                assert!(sizes(&app, material.emissive_texture.as_ref()) > 1);
+            }
+            let world = app.world();
+            assert!(world.get::<fur::FurCoat>(root).is_none(), "{name} has fur");
+            let images = world.resource::<Assets<Image>>();
+            assert!(!images.contains(&STRANDS), "{name} has hair");
+        }
+    }
+
+    /// A bird's small feathers have no underside, and an open wing shows them from
+    /// below: its skin is drawn from both sides, and a closed one from outside.
+    #[test]
+    fn a_bird_s_skin_is_drawn_from_both_sides_and_no_other() {
+        for (name, both) in [
+            ("raven", true),
+            ("eagle owl", true),
+            ("penguin", true),
+            ("wolf", false),
+            ("griffin", false),
+            ("fruit bat", false),
+            ("dragon", false),
+            ("axolotl", false),
+            ("elephant", false),
+        ] {
+            let (_, shown) = stood(&mut app(), name);
+            let (kind, _, material) = &shown[0];
+            assert_eq!(*kind, MeshKind::Skin);
+            assert_eq!(material.double_sided, both, "{name}");
+            assert_eq!(material.cull_mode.is_none(), both, "{name}");
+        }
+    }
+
+    /// A bat and a glider stand in fur as a beast does, and fly on a sheet of
+    /// their own: seen from both sides, with the finish of skin, and without the
+    /// tangents that would light its back from in front.
+    #[test]
+    fn what_flies_on_skin_has_fur_and_a_sheet_seen_from_both_sides() {
+        for name in ["fruit bat", "mouse-eared bat", "sugar glider"] {
+            let mut app = app();
+            let (root, shown) = stood(&mut app, name);
+            assert!(
+                app.world().get::<fur::FurCoat>(root).is_some(),
+                "{name} has no fur"
+            );
+            let sheets: Vec<_> = shown
+                .iter()
+                .filter(|(kind, ..)| *kind == MeshKind::Extra)
+                .collect();
+            assert!(!sheets.is_empty(), "{name} has no wings");
+            for (_, mesh, material) in sheets {
+                assert!(material.double_sided && material.cull_mode.is_none());
+                assert!(material.metallic_roughness_texture.is_some(), "{name}");
+                assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_COLOR));
+                assert!(!mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT));
+            }
+            assert!(sizes(&app, shown[0].2.base_color_texture.as_ref()) > 1);
+        }
+    }
+
+    /// What a mammal is born with besides its fur: a trunk and a beaver's paddle are
+    /// skin and drawn with it, from outside alone, and tusks, nose horns, quills and
+    /// a sting come beside it from both sides, with a finish of their own.
+    #[test]
+    fn tusks_and_quills_come_beside_the_skin_and_a_trunk_is_in_it() {
+        for (name, worn) in [
+            ("beaver", true),
+            ("hedgehog", true),
+            ("elephant", true),
+            ("mammoth", true),
+            ("rhinoceros", true),
+            ("manticore", true),
+            ("sabre-toothed cat", true),
+            ("hippopotamus", false),
+            ("otter", false),
+        ] {
+            let mut app = app();
+            let (_, shown) = stood(&mut app, name);
+            let (kind, _, skin) = &shown[0];
+            assert_eq!(*kind, MeshKind::Skin, "{name}");
+            assert!(!skin.double_sided && skin.cull_mode.is_some(), "{name}");
+            assert!(sizes(&app, skin.base_color_texture.as_ref()) > 1, "{name}");
+            let beside: Vec<_> = shown
+                .iter()
+                .filter(|(kind, ..)| *kind == MeshKind::Extra)
+                .collect();
+            assert_eq!(!beside.is_empty(), worn, "{name}");
+            for (_, mesh, material) in beside {
+                assert!(material.double_sided && material.cull_mode.is_none());
+                assert!(material.metallic_roughness_texture.is_some(), "{name}");
+                assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_COLOR));
+            }
+        }
+    }
+
+    /// Scales are the skin, with the relief and the shine of each and in every
+    /// size, and there is no fur on them. Horns and leather wings come beside it
+    /// with a finish of their own, the wings seen from both sides.
+    #[test]
+    fn what_has_scales_is_a_skin_with_its_wings_and_horns_beside_it() {
+        for species in symbios_avatar::animal::species::scaled() {
+            let name = species.name;
+            let mut app = app();
+            let (root, shown) = stood(&mut app, name);
+            let (kind, mesh, material) = &shown[0];
+            assert_eq!(*kind, MeshKind::Skin, "{name}");
+            assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT), "{name}");
+            for slot in [
+                &material.base_color_texture,
+                &material.normal_map_texture,
+                &material.metallic_roughness_texture,
+            ] {
+                assert!(sizes(&app, slot.as_ref()) > 1, "{name}: one size");
+            }
+            assert!(
+                app.world().get::<fur::FurCoat>(root).is_none(),
+                "{name} has fur"
+            );
+            let worn: Vec<_> = shown
+                .iter()
+                .filter(|(kind, ..)| *kind == MeshKind::Extra)
+                .collect();
+            let born = ["wings", "horns", "antlers"];
+            let born = species.born.iter().any(|own| born.contains(&own.kind));
+            assert_eq!(!worn.is_empty(), born, "{name}");
+            for (_, mesh, material) in worn {
+                assert!(material.double_sided && material.cull_mode.is_none());
+                assert!(material.metallic_roughness_texture.is_some(), "{name}");
+                assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_COLOR));
+                assert!(!mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT));
+            }
+        }
+    }
+
+    /// The eastern dragon's mane is of locks on a body without a pelt, and is drawn
+    /// through the single hairs as every other.
+    #[test]
+    fn a_mane_on_scales_is_drawn_through_single_hairs() {
+        let mut app = app();
+        let (_, shown) = stood(&mut app, "eastern dragon");
+        let (_, _, material) = shown
+            .iter()
+            .find(|(kind, ..)| *kind == MeshKind::Hair)
+            .expect("a mane");
+        assert_eq!(material.base_color_texture, Some(STRANDS));
+        assert!(sizes(&app, material.base_color_texture.as_ref()) > 1);
+        assert!(material.double_sided && material.cull_mode.is_none());
+    }
+
+    /// Every head of a hydra has its eyes, its teeth and its scales drawn: three
+    /// times what one has.
+    #[test]
+    fn a_hydra_s_heads_are_all_drawn() {
+        let hydra = symbios_avatar::animal::species::named("hydra").expect("a hydra");
+        let of = |heads: u8| {
+            let own = symbios_avatar::AnimalParams {
+                heads,
+                ..symbios_avatar::AnimalParams::of(hydra)
+            };
+            let record = AvatarRecord::new("Hydra", Archetype::Animal(own));
+            let mut app = app();
+            app.init_asset::<crate::fur_material::FurMaterial>();
+            let root = app.world_mut().spawn(SpawnAvatar::from(record)).id();
+            app.update();
+            let world = app.world();
+            let meshes = world.resource::<Assets<Mesh>>();
+            let children = world.get::<Children>(root).expect("children");
+            let drawn = children
+                .iter()
+                .filter_map(|child| meshes.get(&world.get::<Mesh3d>(child)?.0));
+            let points: Vec<usize> = drawn.map(Mesh::count_vertices).collect();
+            let [skin, eyes] = points[..] else {
+                panic!("a skin and what goes with the eyes: {points:?}");
+            };
+            (skin, eyes)
+        };
+        let (one, three) = (of(1), of(3));
+        assert_eq!(three.1, 3 * one.1, "eyes and teeth");
+        assert!(three.0 > one.0 * 13 / 10, "{} of {}", three.0, one.0);
+    }
+
     #[test]
     fn hair_and_everything_worn_draw_from_both_sides_and_no_body_does() {
-        // #46. A lock is a single-sided card turned to face outward, and a
-        // culled card vanishes from behind and edge-on: the inside of a
-        // curtain, the far side of a lock beside the face. Both fields,
+        // #46. A lock is open at its root, and culled it vanishes from inside:
+        // the inside of a curtain, the far side of a lock beside the face. Both
+        // fields,
         // because each is half of it - `double_sided` turns a back face's
         // normal round to the viewer, and `cull_mode` is what stops the face
         // being thrown away first. A material with one and not the other draws
@@ -1669,11 +1909,11 @@ mod tests {
         let maps = unmapped();
         for kind in KINDS {
             let material = material_for(kind, &maps, None, None);
-            let cards = !matches!(kind, MeshKind::Skin | MeshKind::Eye);
-            assert_eq!(material.double_sided, cards, "{kind:?} double_sided");
+            let sheets = !matches!(kind, MeshKind::Skin | MeshKind::Eye);
+            assert_eq!(material.double_sided, sheets, "{kind:?} double_sided");
             assert_eq!(
                 material.cull_mode,
-                (!cards).then_some(bevy::render::render_resource::Face::Back),
+                (!sheets).then_some(bevy::render::render_resource::Face::Back),
                 "{kind:?} cull_mode"
             );
         }
@@ -1720,35 +1960,29 @@ mod tests {
     }
 
     #[test]
-    fn a_hair_card_is_cut_out_of_the_strand_mask_and_nothing_else_is() {
-        // #47. A card's end is a flat cap and a row of them is a picket fence,
-        // so hair samples the engine's strand mask and is not drawn below half
-        // its alpha. Masked, never blended: a mask needs no sorting, and the
-        // shadow pass honours it. And only hair - skin samples its atlas, and
-        // nothing else on a body has a silhouette of its own to cut.
+    fn hair_samples_the_single_hairs_and_only_a_veil_is_seen_through() {
+        // #47, #68. Skin samples its atlas, and nothing else here samples an image
+        // of its own. The hairs' image has no hole in it, on a head or in a mane,
+        // so an opaque material draws all there is; an engine that cuts locks out
+        // of it again wants a mask here.
         let maps = unmapped();
         for kind in KINDS {
             let material = material_for(kind, &maps, None, None);
-            let cards = kind == MeshKind::Hair;
-            let cut = match material.alpha_mode {
-                AlphaMode::Mask(at) => (at - 0.5).abs() < 1e-6,
-                _ => false,
+            let samples = material.base_color_texture.as_ref() == Some(&STRANDS);
+            assert_eq!(samples, kind == MeshKind::Hair, "{kind:?}");
+            let through = match material.alpha_mode {
+                AlphaMode::Opaque => false,
+                AlphaMode::Blend => true,
+                other => panic!("{kind:?} is drawn as {other:?}"),
             };
-            assert_eq!(
-                cut, cards,
-                "{kind:?} alpha_mode is {:?}",
-                material.alpha_mode
-            );
-            // A veil is the one kind seen through, and it is blended (#68).
-            if !cards && kind != MeshKind::Veil {
-                assert!(
-                    matches!(material.alpha_mode, AlphaMode::Opaque),
-                    "{kind:?} alpha_mode is {:?}",
-                    material.alpha_mode
-                );
-            }
-            let masked = material.base_color_texture.as_ref() == Some(&STRAND_MASK);
-            assert_eq!(masked, cards, "{kind:?} samples the strand mask: {masked}");
+            assert_eq!(through, kind == MeshKind::Veil, "{kind:?}");
+        }
+        let horse = symbios_avatar::animal::species::named("horse").expect("a horse");
+        let horse = Archetype::Animal(symbios_avatar::AnimalParams::of(horse));
+        for archetype in [Archetype::default(), horse] {
+            let body = Avatar::build(&AvatarRecord::new("Hairy", archetype)).expect("builds");
+            let texels = body.strand_mask().rgba.as_chunks::<4>().0;
+            assert!(texels.iter().all(|texel| texel[3] == u8::MAX));
         }
     }
 
@@ -1841,8 +2075,8 @@ mod tests {
             0,
             "a mesh with two materials"
         );
-        // Hair, cloth and eyes as before: the hair still cut out of the strand
-        // mask, and only it and the clothes drawn from both sides.
+        // Hair, cloth and eyes as before: the hair still drawn through the single
+        // hairs, and only it and the clothes from both sides.
         let hair = plain
             .iter()
             .filter(|m| m.base_color_texture.as_ref() == Some(&STRANDS))

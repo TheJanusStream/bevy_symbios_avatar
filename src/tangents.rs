@@ -208,24 +208,14 @@ fn normalised(a: [f32; 3]) -> [f32; 3] {
 mod tests {
     use bevy::math::Vec4;
     use bevy::mesh::PlaneMeshBuilder;
-    use symbios_avatar::plan::{Blended, Lineage};
-    use symbios_avatar::{
-        Archetype, Avatar, AvatarConfig, AvatarRecord, Family, MeshKind, QuadrupedParams,
-        WingedFamily, WingedParams,
-    };
+    use symbios_avatar::animal::species;
+    use symbios_avatar::{AnimalParams, Archetype, Avatar, AvatarConfig, AvatarRecord, MeshKind};
 
     use super::*;
 
-    fn beast(family: Family) -> AvatarRecord {
-        let mut params = QuadrupedParams::default();
-        params.set_lineage(Lineage::pure(family));
-        AvatarRecord::new("Beast", Archetype::Quadruped(params))
-    }
-
-    fn winged(family: WingedFamily) -> AvatarRecord {
-        let mut params = WingedParams::default();
-        params.set_lineage(Lineage::pure(family));
-        AvatarRecord::new("Winged", Archetype::Winged(params))
+    fn animal(name: &str) -> AvatarRecord {
+        let species = species::named(name).expect("a species of this name");
+        AvatarRecord::new(name, Archetype::Animal(AnimalParams::of(species)))
     }
 
     fn person(seed: i64) -> AvatarRecord {
@@ -244,7 +234,7 @@ mod tests {
     }
 
     /// The two methods agree on all but a sliver of what is drawn of a body with
-    /// a relief, the skin and the cloth of people, beasts and winged bodies, and
+    /// a relief, the skin and the cloth of people, beasts, bats, birds and dragons, and
     /// every tangent lies across its normal, which mikktspace does not promise.
     ///
     /// What is left are corners on a fold of the atlas, where the faces on one
@@ -258,15 +248,28 @@ mod tests {
             ..AvatarConfig::default()
         };
         let people = [1, 5, 8, 11].map(person);
-        let beasts = [Family::Dog, Family::Cat, Family::Horse].map(beast);
-        let birds = [WingedFamily::Bat, WingedFamily::Glider, WingedFamily::Bird].map(winged);
-        for (at, record) in people.into_iter().chain(beasts).chain(birds).enumerate() {
+        let animals = [
+            "wolf",
+            "house cat",
+            "horse",
+            "fruit bat",
+            "sugar glider",
+            "raven",
+            "eagle owl",
+            "crocodile",
+            "hydra",
+            "axolotl",
+            "elephant",
+            "beaver",
+        ]
+        .map(animal);
+        for (at, record) in people.into_iter().chain(animals).enumerate() {
             let avatar = Avatar::build_with(&record, &small).expect("a body builds");
             for drawn in &avatar.meshes {
                 if !matches!(drawn.kind, MeshKind::Skin | MeshKind::Cloth) {
                     continue;
                 }
-                let name = format!("body {at}'s {:?}", drawn.kind);
+                let name = format!("body {at}'s ({}) {:?}", record.name, drawn.kind);
                 let mesh = crate::mesh_of(drawn);
                 let mut slow = mesh.clone();
                 slow.remove_attribute(Mesh::ATTRIBUTE_TANGENT);

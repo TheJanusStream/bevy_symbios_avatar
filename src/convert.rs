@@ -62,7 +62,7 @@ pub fn mesh_of(source: &AvatarMesh) -> Mesh {
     // else are not just wasted: Bevy turns a back face's normal round to the
     // viewer in one of two places, the normal map's code or, on a mesh WITHOUT
     // tangents, the vertex normal's. A sheet with tangents and no normal map
-    // was turned by neither, and the back of every wing, feather and hair card
+    // was turned by neither, and the back of every wing, feather and lock
     // was lit as if the light stood behind it.
     converted(
         &source.mesh,
@@ -120,9 +120,8 @@ fn converted(source: &PolyMesh, relief: bool) -> Mesh {
 
     if source.colours.len() == vertices {
         // Decoded, not copied: see the module note on colour space. Alpha is 1:
-        // nothing on a body is see-through, and what cuts a hair card down to
-        // its lock is the strand mask's alpha on the material (#47), never a
-        // vertex's.
+        // what is see-through on a body is so by its material, never by a
+        // vertex.
         mesh.insert_attribute(
             Mesh::ATTRIBUTE_COLOR,
             source
@@ -218,22 +217,23 @@ pub fn orm_image(map: &symbios_avatar::TextureMap) -> Image {
 
 /// What a map gives off by itself, if it gives off anything (#68).
 ///
-/// sRGB, as the engine writes it: a colour, not a quantity.
+/// sRGB, as the engine writes it: a colour, not a quantity. In every size the
+/// map holds, as the colour beside it is: the embers in a feather would flicker
+/// from afar over a colour that does not.
 #[must_use]
 pub fn glow_image(map: &symbios_avatar::TextureMap) -> Option<Image> {
     let glow = map.emissive.as_ref()?;
-    Some(image_of(glow, map, TextureFormat::Rgba8UnormSrgb))
+    Some(chained(glow, map, TextureFormat::Rgba8UnormSrgb))
 }
 
-/// Uploads the engine's strand mask, the image every hair card is cut out of
-/// (#47).
+/// Uploads the image of single hairs every lock is drawn through (#47, #68).
 ///
 /// One for the whole app rather than one per body: the engine paints a single
-/// mask for every avatar a process builds, and says so by handing out a
+/// image for every avatar a process builds, and says so by handing out a
 /// `&'static` one.
 ///
-/// `Rgba8UnormSrgb`, because it is a base colour: its RGB is white, which is
-/// white under either encoding, and its alpha - the lock - is linear under both.
+/// `Rgba8UnormSrgb`, because it is a base colour: how light each hair is, which
+/// multiplies the colour on the lock's vertices. It is opaque all over.
 #[must_use]
 pub fn strand_mask_image(mask: &symbios_avatar::StrandMask) -> Image {
     let format = TextureFormat::Rgba8UnormSrgb;
@@ -361,16 +361,14 @@ mod tests {
     fn the_strand_mask_uploads_as_the_engine_painted_it() {
         // #47. Every byte, square, as a colour texture: a hair material samples
         // it as its base colour.
-        // The cards' mask, and a person's, which carries its mip levels.
-        for mask in [symbios_avatar::strand_mask(), avatar().strand_mask()] {
-            let image = strand_mask_image(mask);
-            assert_eq!((image.width(), image.height()), (mask.side, mask.side));
-            let described = &image.texture_descriptor;
-            assert_eq!(described.format, TextureFormat::Rgba8UnormSrgb);
-            assert_eq!(described.mip_level_count, mask.mip_level_count);
-            assert_eq!(image.data.as_deref(), Some(mask.rgba.as_slice()));
-        }
-        assert!(avatar().strand_mask().mip_level_count > 1);
+        let mask = avatar().strand_mask();
+        let image = strand_mask_image(mask);
+        assert_eq!((image.width(), image.height()), (mask.side, mask.side));
+        let described = &image.texture_descriptor;
+        assert_eq!(described.format, TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(described.mip_level_count, mask.mip_level_count);
+        assert_eq!(image.data.as_deref(), Some(mask.rgba.as_slice()));
+        assert!(mask.mip_level_count > 1);
     }
 
     #[test]

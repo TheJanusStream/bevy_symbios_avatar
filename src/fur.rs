@@ -288,7 +288,15 @@ pub fn wear_fur(
             made = true;
             let Some(fur) = &coat.fur else {
                 // That is a frame's work by itself.
-                coat.fur = fur_of(body).map(Arc::new);
+                let fur = fur_of(body);
+                // An elephant or a pig has a pelt of no length: it takes its coat
+                // off, and with it its share of the budget.
+                if fur.as_ref().is_none_or(Fur::is_bare)
+                    && let Ok(mut bare) = commands.get_entity(root)
+                {
+                    bare.try_remove::<FurCoat>();
+                }
+                coat.fur = fur.map(Arc::new);
                 continue;
             };
             let mesh = meshes.add(fur.mesh(count));
@@ -430,12 +438,15 @@ pub struct Fur {
 impl Fur {
     /// The fur `pelt` over `skin`, the mesh it belongs to.
     ///
-    /// # Panics
-    ///
-    /// If a body has more than 256 joints, which is more than the renderer moves
-    /// a mesh by; the most heads and tails an animal can have need fewer.
+    /// None of it ([`Self::is_bare`]) on a body with more than 256 joints, which
+    /// is more than Bevy moves a mesh by in a browser. The engine keeps under that,
+    /// and one that does not must not take the app down with it.
     #[must_use]
     pub fn of(skin: &PolyMesh, pelt: &Pelt) -> Self {
+        let few = |hold: &[Influence; 4]| hold.iter().all(|own| u8::try_from(own.joint).is_ok());
+        if !skin.skin.iter().all(few) {
+            return Self::default();
+        }
         let shells = pelt.shells(skin, 3, animal::UNDER);
         let count = shells.positions.len() / 3;
         let at = |vertex: usize| shells.positions[vertex].extend(shells.high[vertex]);
@@ -462,11 +473,17 @@ impl Fur {
             strands: shells.strand[..count].iter().map(Vec2::to_array).collect(),
             joints: shells.skin[..count]
                 .iter()
-                .map(|hold| hold.map(|own| u8::try_from(own.joint).expect("at most 256 joints")))
+                .map(|hold| hold.map(|own| own.joint as u8))
                 .collect(),
             holds: shells.skin[..count].iter().map(holds).collect(),
             corners: shells.indices[..shells.indices.len() / 3].to_vec(),
         }
+    }
+
+    /// Whether there is no hair on it that is long enough to see.
+    #[must_use]
+    pub fn is_bare(&self) -> bool {
+        self.corners.is_empty()
     }
 
     /// `count` layers of it: one mesh, skinned as the skin is.
@@ -641,7 +658,7 @@ mod tests {
     use crate::SkinMaterial;
     use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
     use symbios_avatar::animal::species::GREY_WOLF;
-    use symbios_avatar::{Archetype, Avatar, AvatarConfig, AvatarRecord};
+    use symbios_avatar::{AnimalParams, Archetype, Avatar, AvatarConfig, AvatarRecord};
 
     fn wolf() -> Avatar {
         let config = AvatarConfig {
@@ -864,6 +881,43 @@ mod tests {
         let mesh = fur.mesh(24);
         let last = mesh.indices().expect("indices").iter().max();
         assert_eq!(last, Some(mesh.count_vertices() - 1));
+    }
+
+    /// A bare animal has a pelt of no length, and beside a camera it wears nothing
+    /// and leaves its share to others.
+    #[test]
+    fn a_bare_skin_wears_no_layers() {
+        for name in ["elephant", "rhinoceros", "hippopotamus", "pig"] {
+            let own = AnimalParams::of(animal::species::named(name).expect("a species"));
+            let record = AvatarRecord::new(name, Archetype::Animal(own));
+            let config = AvatarConfig {
+                atlas: 64,
+                ..AvatarConfig::default()
+            };
+            let bare = Avatar::build_with(&record, &config).expect("it builds");
+            let mut app = app();
+            let root = stand(&mut app, bare, 2.0);
+            frames(&mut app, 6);
+            assert!(app.world().get::<FurCoat>(root).is_none(), "{name}");
+            let mut layers = app.world_mut().query::<&FurTier>();
+            assert_eq!(layers.iter(app.world()).count(), 0, "{name}");
+        }
+    }
+
+    /// A body with more joints than a layer can name has no fur, and nobody
+    /// panics over it. No engine makes one on purpose.
+    #[test]
+    fn a_body_with_too_many_joints_goes_without() {
+        let mut wolf = wolf();
+        let skin = &mut wolf.meshes[0].mesh;
+        let pelt = wolf.pelt.as_ref().expect("a pelt");
+        assert!(!Fur::of(skin, pelt).is_bare());
+        skin.skin[0][0].joint = 256;
+        assert!(Fur::of(skin, pelt).is_bare());
+        let mut app = app();
+        let root = stand(&mut app, wolf, 2.0);
+        frames(&mut app, 6);
+        assert!(app.world().get::<FurCoat>(root).is_none());
     }
 
     #[test]

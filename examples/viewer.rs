@@ -17,11 +17,12 @@
 //! cargo run --release -F builtin-clips --example viewer -- --swim 1.3
 //! cargo run --release -F builtin-clips --example viewer -- --gesture Greeting
 //! cargo run --release -F builtin-clips --example viewer -- --seed 7
-//! cargo run --release -F builtin-clips --example viewer -- --quadruped
-//! cargo run --release -F builtin-clips --example viewer -- --animal --family fox  # a species of the families
-//! cargo run --release -F builtin-clips --example viewer -- --quadruped --gesture Sit  # down, and held
-//! cargo run --release -F builtin-clips --example viewer -- --winged --family bat   # a bird, a bat or a glider
-//! cargo run --release -F builtin-clips --example viewer -- --winged --fly takeoff  # up, and flapping
+//! cargo run --release -F builtin-clips --example viewer -- --animal          # a wolf
+//! cargo run --release -F builtin-clips --example viewer -- --animal "eagle owl"  # any species, by name
+//! cargo run --release -F builtin-clips --example viewer -- --animal owls     # the first of a family
+//! cargo run --release -F builtin-clips --example viewer -- --animal corgi --gesture Sit  # down, and held
+//! cargo run --release -F builtin-clips --example viewer -- --animal raven --fly takeoff  # up, and flapping; a griffin too
+//! cargo run --release -F builtin-clips --example viewer -- --animal dragon --leap 1.2  # its wings open
 //! cargo run --release -F builtin-clips --example viewer -- --shot body.png   # one frame, then quit
 //! cargo run --release -F builtin-clips --example viewer -- --face --shot face.png  # framed on the head
 //! cargo run --release -F builtin-clips --example viewer -- --walk --shot walking.png
@@ -198,11 +199,8 @@ use bevy_symbios_avatar::editor::{RecordEditor, RecordEditorPlugin, triangle_cei
 use bevy_symbios_avatar::strips::{AccelClock, PaceStep, Row, Sample, StripPlan, stitch};
 use bevy_symbios_avatar::{AvatarBody, AvatarPlugin, AvatarSystems, Clips};
 use symbios_avatar::anim::driver::Carriage;
-use symbios_avatar::animal::species;
-use symbios_avatar::plan::kin::{Blended, Kin, Lineage};
-use symbios_avatar::{
-    AnimalParams, Archetype, AvatarRecord, BodyPlan, Composites, QuadrupedParams, WingedParams,
-};
+use symbios_avatar::animal::species::{self, Family, Species};
+use symbios_avatar::{AnimalParams, Archetype, AvatarRecord};
 
 /// How far the camera starts from the body, as a multiple of its longest side.
 const START_BACK: f32 = 1.9;
@@ -265,14 +263,24 @@ const STRIP_APPLY: u32 = 3;
 /// the whole sheet.
 const STRIP_SEAL: u32 = 5;
 
+/// The words the viewer was started with, its own name first.
+#[cfg(not(test))]
+fn args() -> Vec<String> {
+    std::env::args().collect()
+}
+/// Under test the command line belongs to the test runner, so a test says what
+/// the viewer was started with.
+#[cfg(test)]
+use tests::args;
+
 /// Whether a bare flag was passed on the command line.
 fn flag(name: &str) -> bool {
-    std::env::args().any(|arg| arg == name)
+    args().iter().any(|arg| arg == name)
 }
 
 /// The word following a flag, if it was given one.
 fn word(name: &str) -> Option<String> {
-    let args: Vec<String> = std::env::args().collect();
+    let args = args();
     args.iter()
         .position(|arg| arg == name)
         .and_then(|at| args.get(at + 1))
@@ -281,7 +289,7 @@ fn word(name: &str) -> Option<String> {
 
 /// The number following a flag, if it was given one.
 fn value(name: &str) -> Option<f32> {
-    let args: Vec<String> = std::env::args().collect();
+    let args = args();
     args.iter()
         .position(|arg| arg == name)
         .and_then(|at| args.get(at + 1))
@@ -289,9 +297,14 @@ fn value(name: &str) -> Option<f32> {
 }
 
 fn main() {
+    viewer(DefaultPlugins.build()).run();
+}
+
+/// The viewer on `bevy`, which a test gives it without what opens a window.
+fn viewer(bevy: bevy::app::PluginGroupBuilder) -> App {
     let mut app = App::new();
     app.add_plugins((
-        DefaultPlugins.set(WindowPlugin {
+        bevy.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "symbios avatar".into(),
                 // A strip cell is one body standing in a portrait frame,
@@ -345,7 +358,7 @@ fn main() {
     if let Some(chassis) = Chassis::from_flags() {
         app.insert_resource(chassis);
     }
-    app.run();
+    app
 }
 
 /// Marks the camera as one a body should be framed in.
@@ -769,19 +782,31 @@ fn stage(
     ));
 }
 
-/// Makes `params` a body of the family `name`, or says it has none such.
+/// The species `--animal` names: itself, or the first of a family, by the names
+/// the panel shows, with a hyphen for a space if that is easier to type.
 ///
-/// The composites go with it as the panel takes them (#58): a slight bird is a
-/// slight bat, not a bat of a bird's weight.
-fn pick_family<P: Blended + BodyPlan>(params: &mut P, composites: &mut Composites, name: &str) {
-    if let Some(family) = P::Kin::parse(name) {
-        let before = params.composite_priors();
-        params.set_lineage(Lineage::pure(family));
-        before.carry(&params.composite_priors(), composites);
-    } else {
-        let names: Vec<&str> = P::Kin::ALL.iter().map(|kin| kin.name()).collect();
-        eprintln!("--family {name}: not one of {}", names.join(", "));
-    }
+/// A name that is neither is a hard stop with both lists printed, for
+/// [`pick_clip`]'s reason: a wolf photographed under the name of a bird is worse
+/// than no picture.
+fn species_called(name: &str) -> &'static Species {
+    let plain = |name: &str| name.replace('-', " ").to_lowercase();
+    let wanted = plain(name);
+    let own = species::ALL
+        .iter()
+        .find(|species| plain(species.name) == wanted);
+    own.or_else(|| {
+        let mut families = Family::all().into_iter();
+        let family = families.find(|family| plain(family.name()) == wanted)?;
+        family.species().next()
+    })
+    .unwrap_or_else(|| {
+        eprintln!("no animal called {name}. There are:");
+        for family in Family::all() {
+            let names: Vec<&str> = family.species().map(|species| species.name).collect();
+            eprintln!("  {}: {}", family.name(), names.join(", "));
+        }
+        std::process::exit(2);
+    })
 }
 
 /// The record named on the command line, in an editor holding it.
@@ -790,13 +815,12 @@ fn pick_family<P: Blended + BodyPlan>(params: &mut P, composites: &mut Composite
 /// body on screen are the same thing from the first frame. There is no second
 /// place a record can come from and therefore no way for the two to disagree.
 fn starting_editor() -> RecordEditor {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let archetype = if args.iter().any(|arg| arg == "--quadruped") {
-        Archetype::Quadruped(QuadrupedParams::default())
-    } else if args.iter().any(|arg| arg == "--winged") {
-        Archetype::Winged(WingedParams::default())
-    } else if args.iter().any(|arg| arg == "--animal") {
-        Archetype::Animal(AnimalParams::default())
+    let args = args();
+    let kind = word("--animal")
+        .filter(|name| !name.starts_with("--"))
+        .map(|name| species_called(&name));
+    let archetype = if flag("--animal") {
+        Archetype::Animal(kind.map_or_else(AnimalParams::default, AnimalParams::of))
     } else {
         Archetype::default()
     };
@@ -809,25 +833,10 @@ fn starting_editor() -> RecordEditor {
     {
         record.reroll(seed);
     }
-    // `--family bat`: a family of the plan, picked as the panel picks one, so
-    // a seeded body keeps its character. After the reroll, which draws one.
-    if let Some(name) = word("--family") {
-        match &mut record.archetype {
-            Archetype::Quadruped(params) => pick_family(params, &mut record.composites, &name),
-            Archetype::Winged(params) => pick_family(params, &mut record.composites, &name),
-            // `--animal --family fox`: an animal by its species' name.
-            Archetype::Animal(params) => {
-                if let Some(kind) = species::named(&name) {
-                    params.become_species(kind);
-                } else {
-                    let names: Vec<&str> = species::ALL.iter().map(|kind| kind.name).collect();
-                    eprintln!("--family {name}: not one of {}", names.join(", "));
-                }
-            }
-            Archetype::Humanoid(_) | Archetype::Unknown { .. } => {
-                eprintln!("--family {name}: a person has no family");
-            }
-        }
+    // A roll draws a species too, so the one that was named is put back, and a
+    // seed is what this one of it is like.
+    if let (Archetype::Animal(params), Some(kind)) = (&mut record.archetype, kind) {
+        params.become_species(kind);
     }
     // `--mane 0` for a bald judgement shot: hair is the loudest thing on a head
     // and the first thing in the way of judging a jaw, and the panel's controls
@@ -981,7 +990,7 @@ fn outfit_flags(outfit: &mut symbios_avatar::OutfitParams) -> bool {
 /// An unknown name is a mistake in a command, so it stops the run and lists what
 /// the flag takes rather than quietly drawing the default.
 fn style_flag(flag: &str, names: &[&str]) -> Option<(String, f32)> {
-    let args: Vec<String> = std::env::args().collect();
+    let args = args();
     let at = args.iter().position(|arg| arg == flag)?;
     let Some(name) = args.get(at + 1) else {
         eprintln!("{flag} takes a style: {}", names.join(", "));
@@ -996,7 +1005,7 @@ fn style_flag(flag: &str, names: &[&str]) -> Option<(String, f32)> {
 
 /// Every value given for a flag that may be given more than once.
 fn words(flag: &str) -> Vec<String> {
-    let args: Vec<String> = std::env::args().collect();
+    let args = args();
     args.windows(2)
         .filter(|pair| pair[0] == flag)
         .map(|pair| pair[1].clone())
@@ -1006,14 +1015,18 @@ fn words(flag: &str) -> Vec<String> {
 /// `--extra horns/devil/curve=2`: a piece by its kind, then its style and any
 /// of its sliders by name. Given once for each piece.
 fn extra_flags() -> Vec<symbios_avatar::Extra> {
-    use symbios_avatar::extras::{Slider, kinds};
+    use symbios_avatar::extras::{Slider, animal_kinds, kinds};
+    // A person's and an animal's both: a mane is no person's, a halo no beast's.
+    let known: Vec<_> = kinds().chain(animal_kinds()).collect();
     words("--extra")
         .iter()
         .map(|spec| {
             let mut parts = spec.split('/');
             let kind = parts.next().unwrap_or_default();
-            if !kinds().any(|known| known.name == kind) {
-                let known: Vec<&str> = kinds().map(|known| known.name).collect();
+            if !known.iter().any(|known| known.name == kind) {
+                let mut known: Vec<&str> = known.iter().map(|known| known.name).collect();
+                known.sort_unstable();
+                known.dedup();
                 eprintln!("--extra {kind}: not one of {}", known.join(", "));
                 std::process::exit(1);
             }
@@ -1238,7 +1251,7 @@ fn starting_animator() -> Animator {
                 )
             })
         });
-    // A winged body in the air (engine #424), by the motion window's own
+    // An animal with wings in the air (engine #424), by the motion window's own
     // names for the modes: `--fly takeoff` pushes off and leads into a flap
     // as the window does, and `--fly glide` or `flare` holds that mode for a
     // capture. A body with no wings is let go of it, as in the window.
@@ -1304,7 +1317,7 @@ fn windows_wanted() -> bool {
 
 /// Frames the camera on the body, once, and again when `F` asks.
 ///
-/// A quadruped is longer than it is tall, so the frame is sized on the body
+/// A beast is longer than it is tall, so the frame is sized on the body
 /// that exists rather than on a guess about height.
 ///
 /// **The camera is never moved by an edit**, and getting that wrong is what
@@ -1536,7 +1549,7 @@ fn shoot(
     bodies: Query<&AvatarBody>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = args();
     let asked = args
         .iter()
         .position(|arg| arg == "--shot")
@@ -1914,4 +1927,168 @@ fn stitch_sheet(state: &StripState) -> Result<(), String> {
         let _ = std::fs::remove_file(strip_frame_path(&state.out, at));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
+    use std::time::{Duration, Instant};
+
+    use bevy::app::PluginGroupBuilder;
+    use bevy::render::RenderPlugin;
+    use bevy::render::settings::{RenderCreation, WgpuSettings};
+    use bevy::winit::WinitPlugin;
+
+    use super::*;
+
+    /// What the viewer under test was started with. Not a thread's own, because
+    /// its systems read the command line on whatever thread they run on.
+    static ASKED: RwLock<String> = RwLock::new(String::new());
+    /// One command line at a time.
+    static TURN: Mutex<()> = Mutex::new(());
+
+    /// The command line of the viewer under test.
+    pub(super) fn args() -> Vec<String> {
+        let asked = ASKED.read().unwrap_or_else(PoisonError::into_inner);
+        let words = asked.split_whitespace().map(String::from);
+        std::iter::once("viewer".into()).chain(words).collect()
+    }
+
+    /// Has the viewer started with `line` for as long as what this gives lives.
+    fn started_with(line: &str) -> MutexGuard<'static, ()> {
+        let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        line.clone_into(&mut ASKED.write().unwrap_or_else(PoisonError::into_inner));
+        turn
+    }
+
+    /// Bevy as the viewer has it, but for what opens a window, reaches for a
+    /// graphics card or for a loudspeaker.
+    fn unseen() -> PluginGroupBuilder {
+        DefaultPlugins
+            .build()
+            .set(RenderPlugin {
+                render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
+                    backends: None,
+                    ..default()
+                })),
+                ..default()
+            })
+            .disable::<WinitPlugin>()
+            .disable::<bevy::audio::AudioPlugin>()
+            .disable::<bevy::gilrs::GilrsPlugin>()
+    }
+
+    /// `--animal` takes every species and every family by the name the panel
+    /// shows, with hyphens or without its capitals, and a seed does not make
+    /// another animal of it.
+    #[test]
+    fn every_animal_is_started_by_its_name() {
+        let species = species::ALL.iter().map(|own| (own.name, own.name));
+        let families = Family::all().into_iter().map(|family| {
+            let first = family.species().next().expect("no family is empty");
+            (family.name(), first.name)
+        });
+        // A family and a species of one name mean the species, as the flag says.
+        let families = families.filter(|(name, _)| species::named(name).is_none());
+        for (name, wanted) in species.chain(families) {
+            let line = format!("--animal {} --seed 7", name.replace(' ', "-"));
+            let _turn = started_with(&line);
+            let Archetype::Animal(own) = starting_editor().record.archetype else {
+                panic!("{name}: no animal");
+            };
+            assert_eq!(own.kind().name, wanted, "{line}");
+        }
+    }
+
+    /// What only an animal grows can be put on by a flag too.
+    #[test]
+    fn a_piece_no_person_has_is_put_on() {
+        let _turn = started_with("--animal iguana --extra mane/collar/length=1 --extra horns/ram");
+        let worn = starting_editor().record.extras;
+        let kinds: Vec<_> = worn.iter().map(|piece| piece.kind.as_str()).collect();
+        assert_eq!(kinds, ["mane", "horns"]);
+    }
+
+    /// The viewer itself, all its plugins and systems, brought up without a
+    /// window: a body arrives, the camera frames it, and it is moved for a second
+    /// by what the command line asked for.
+    #[test]
+    fn it_runs_a_body_of_every_sort() {
+        for line in [
+            "--seed 5 --walk",
+            "--animal wolf --gait running",
+            "--animal dragon --leap 1.2",
+            "--animal hydra --travel --speed 1.4 --jump 5",
+            "--animal eastern-dragon --leap 1.2",
+            "--animal axolotl --walk --turn 40",
+            "--animal tortoise --travel --speed 0.3",
+            "--animal raven --fly takeoff",
+            "--animal griffin --fly takeoff",
+            "--animal eastern-dragon --fly takeoff",
+            "--animal elephant --walk",
+            "--animal hare --gait running",
+            "--animal camel --gesture Sit",
+            "--animal hedgehog --extra trunk/long --travel --speed 0.4",
+        ] {
+            let _turn = started_with(line);
+            let mut app = viewer(unseen());
+            app.finish();
+            app.cleanup();
+            let began = Instant::now();
+            while !app.world().resource::<RecordEditor>().settled() {
+                app.update();
+                assert!(began.elapsed() < Duration::from_mins(2), "{line}: no body");
+            }
+            for _ in 0..60 {
+                app.update();
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            let world = app.world_mut();
+            let mut bodies = world.query::<(&AvatarBody, &Transform)>();
+            let (body, at) = bodies.single(world).expect("one body");
+            assert!(at.is_finite(), "{line}: {at:?}");
+            let (low, high) = body.avatar.parts.body.bounds();
+            let far = (high - low).max_element();
+            let moved = at.translation.with_y(0.0).length();
+            assert_eq!(moved > 0.0, line.contains("--travel"), "{line}: {moved}");
+            let mut cameras = world.query::<(&Transform, &PanOrbitCamera, &Framed)>();
+            let (eye, camera, framed) = cameras.single(world).expect("one camera");
+            assert!(framed.done, "{line}: nobody framed it");
+            let back = eye.translation.distance(camera.focus);
+            assert!(back > far && back < far * 3.0, "{line}: {back} from {far}");
+            let mut joints = world.query::<(&Transform, &Name)>();
+            assert!(joints.iter(world).all(|(at, _)| at.is_finite()), "{line}");
+        }
+    }
+
+    /// Its keys: a new seed keeps the animal, and the windows go and come.
+    #[test]
+    fn its_keys_answer() {
+        let _turn = started_with("--animal dragonet");
+        let mut app = viewer(unseen());
+        app.finish();
+        app.cleanup();
+        app.update();
+        let press = |app: &mut App, key| {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.press(key);
+            app.world_mut().run_system_cached(shortcuts).expect("runs");
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .reset_all();
+        };
+        let editor = |app: &App| {
+            let editor = app.world().resource::<RecordEditor>();
+            (editor.record.seed, editor.open)
+        };
+        let (seed, open) = editor(&app);
+        assert!(open);
+        press(&mut app, KeyCode::Space);
+        press(&mut app, KeyCode::KeyH);
+        assert_eq!(editor(&app), (seed + 1, false));
+        press(&mut app, KeyCode::KeyH);
+        assert_eq!(editor(&app), (seed + 1, true));
+        press(&mut app, KeyCode::KeyW);
+        assert!(app.world().resource::<Animator>().walking);
+    }
 }

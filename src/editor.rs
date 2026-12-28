@@ -76,7 +76,6 @@
 //!     changed |= editor::body_axes(ui, record);
 //!     changed |= editor::skin_axes(ui, record);
 //!     changed |= editor::coat_axes(ui, record);
-//!     changed |= editor::fur_axes(ui, record);
 //!     changed |= editor::eye_axes(ui, record);
 //!     changed |= editor::face_axes(ui, record);
 //!     changed |= editor::hair_axes(ui, record);
@@ -97,20 +96,12 @@ use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::platform::time::Instant;
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
-use symbios_avatar::animal::species::Born;
+use symbios_avatar::animal::species::{Born, Species};
 use symbios_avatar::dress::{self, GarmentParams, GarmentTexture, SurfaceConfig};
 use symbios_avatar::extras::{self, Extra};
-use symbios_avatar::plan::kin::{Blended, Kin, Lineage};
-use symbios_avatar::plan::{
-    Agouti, CURVE_RANGE, FLUTES_RANGE, FORK_RANGE, Fantasy, LENGTH_RANGE, ORNAMENT_SWATCHES,
-    POINTS_RANGE, Pattern, Pigment, Plumage, PlumagePattern, TAPER_RANGE, THICKNESS_RANGE,
-    TWIST_RANGE, White,
-};
-use symbios_avatar::texture::{coat_colour, coat_swatches};
 use symbios_avatar::{
-    AnimalParams, Archetype, Avatar, AvatarConfig, AvatarRecord, BodyPlan, Category, Coat,
-    CoatChannel, Feet, GENERATOR_VERSION, HumanoidParams, Limb, Nose, Ornament, OrnamentKind,
-    Ornaments, Pupil, QuadrupedParams, Rig, WingedFamily, WingedParams, Zone,
+    AnimalParams, Archetype, Avatar, AvatarConfig, AvatarRecord, Category, GENERATOR_VERSION,
+    HumanoidParams, Limb, Rig, Zone,
 };
 
 use crate::spawn::{AvatarBody, spawn_avatar};
@@ -525,7 +516,6 @@ pub fn record_editor_panel(
                 rebuild |= body_axes(ui, &mut editor.record);
                 rebuild |= skin_axes(ui, &mut editor.record);
                 rebuild |= coat_axes(ui, &mut editor.record);
-                rebuild |= fur_axes(ui, &mut editor.record);
                 rebuild |= eye_axes(ui, &mut editor.record);
                 rebuild |= face_axes(ui, &mut editor.record);
                 rebuild |= hair_axes(ui, &mut editor.record);
@@ -673,15 +663,8 @@ pub fn identity(ui: &mut egui::Ui, record: &mut AvatarRecord) -> (bool, bool) {
             record.archetype = Archetype::Humanoid(HumanoidParams::default());
             changed = true;
         }
-        // The third plan (symbios-avatar #420), switched to as a beast is: its
-        // own default body, a bird, which the seed arrows then roll from.
-        let winged = matches!(record.archetype, Archetype::Winged(_));
-        if ui.selectable_label(winged, "winged").clicked() && !winged {
-            record.archetype = Archetype::Winged(WingedParams::default());
-            changed = true;
-        }
-        // The families of species (symbios-avatar milestone #30). What went on
-        // four legs before there were any is one of them once it is read.
+        // Whatever walks on four legs, flies or glides (symbios-avatar milestone
+        // #30): a species, picked further down with what it is made of.
         let animal = matches!(record.archetype, Archetype::Animal(_));
         if ui.selectable_label(animal, "animal").clicked() && !animal {
             record.archetype = Archetype::Animal(AnimalParams::default());
@@ -706,21 +689,16 @@ pub fn identity(ui: &mut egui::Ui, record: &mut AvatarRecord) -> (bool, bool) {
         } else {
             format!("{} or {last}", rest.join(", "))
         };
-        // A beast's fur is its own (symbios-avatar #369), and the hair lock
-        // keeps it: said here, or the note and the lock row disagree.
-        //
-        // A winged body's surface is its plumage or its coat (symbios-avatar
-        // #423), whichever its leading family wears, and is set in the body
-        // section beside the family rather than in a section of its own:
-        // said here for the same reason.
-        let fur = match record.archetype {
-            Archetype::Quadruped(_) => " Its fur has a section and a lock of its own.",
-            Archetype::Winged(_) => " Its plumage or its coat is set under body, by its family.",
-            Archetype::Animal(_) => " Its coat has a section of its own.",
-            Archetype::Humanoid(_) | Archetype::Unknown { .. } => "",
+        // What an animal wears instead is set further down and not under any
+        // of those names: said here, or the note reads as if it had nothing.
+        let worn = match &record.archetype {
+            Archetype::Animal(params) => {
+                format!(" {}", animal::elsewhere(params.kind().covering()))
+            }
+            _ => String::new(),
         };
         ui.small(format!(
-            "This body has no {named} yet: those are a person's.{fur}"
+            "This body has no {named} yet: those are a person's.{worn}"
         ));
     }
 
@@ -790,20 +768,20 @@ pub fn identity(ui: &mut egui::Ui, record: &mut AvatarRecord) -> (bool, bool) {
 fn lock_row(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
     let anatomy = record.archetype.anatomy();
     let frame = record.archetype.composite_priors().frame;
-    // A beast rolls its fur under the hair lock (symbios-avatar #369). A
-    // winged body rolls no hair: its plumage or its coat is its colouring's
-    // (symbios-avatar #423).
-    let furred = matches!(
-        record.archetype,
-        Archetype::Quadruped(_) | Archetype::Animal(_)
-    );
+    // What an animal has for hair is rolled under the hair lock
+    // (symbios-avatar #369), and on a bird that is how full its feathers are.
+    // Scales and bare skin have none, and no lock on it.
+    let fur = match &record.archetype {
+        Archetype::Animal(params) => animal::fullness(params.kind().covering()),
+        _ => None,
+    };
     let mut noted = false;
     ui.horizontal_wrapped(|ui| {
         ui.label("locked");
         for category in Category::ALL {
             // A lock on what this body never rolls holds nothing (#365).
             let rolled = match category {
-                Category::Hair => anatomy.human_head() || furred,
+                Category::Hair => anatomy.human_head() || fur.is_some(),
                 Category::Outfit | Category::Extras => anatomy.human_trunk(),
                 _ => true,
             };
@@ -812,7 +790,7 @@ fn lock_row(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
             }
             let mut locked = record.locks.is_locked(category);
             if ui
-                .toggle_value(&mut locked, lock_name(category, frame, furred))
+                .toggle_value(&mut locked, lock_name(category, frame, fur))
                 .changed()
             {
                 // A lock changes nothing about the body until the next
@@ -833,7 +811,7 @@ fn lock_row(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
         if !held.is_empty() {
             let names: Vec<&str> = held
                 .into_iter()
-                .map(|category| lock_name(category, frame, furred))
+                .map(|category| lock_name(category, frame, fur))
                 .collect();
             ui.small(format!("hunting, holding {}", names.join(", ")));
         }
@@ -864,13 +842,13 @@ pub fn category_name(category: Category) -> &'static str {
 
 /// The name to show a lock by: its category's, except that on a body with no
 /// frame axis the frame lock is "family", because what it keeps there is the
-/// kind of animal the body is - its family, its cross, the blend - and its
-/// body length (symbios-avatar #366); and on a furred body the hair lock is
-/// "fur", which is what a re-roll draws under it there (symbios-avatar #369).
-fn lock_name(category: Category, frame: bool, furred: bool) -> &'static str {
-    match category {
-        Category::Frame if !frame => "family",
-        Category::Hair if furred => "fur",
+/// kind of animal the body is - its species and its cross (symbios-avatar
+/// #366); and on a body with `fur`, or feathers, the hair lock has that name,
+/// which is what a re-roll draws under it there (symbios-avatar #369).
+fn lock_name(category: Category, frame: bool, fur: Option<&'static str>) -> &'static str {
+    match (category, fur) {
+        (Category::Frame, _) if !frame => "family",
+        (Category::Hair, Some(fur)) => fur,
         _ => category_name(category),
     }
 }
@@ -891,7 +869,7 @@ fn lock_name(category: Category, frame: bool, furred: bool) -> &'static str {
 pub fn composite_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
     use symbios_avatar::plan::{AGE_RANGE, BODY_FAT_RANGE};
 
-    // An animal of the families reads none of them: its own sliders say it.
+    // An animal reads none of them: its own sliders say it.
     if matches!(record.archetype, Archetype::Animal(_)) {
         return false;
     }
@@ -937,19 +915,16 @@ pub fn composite_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
 
 /// The archetype's own axes, whichever archetype it is.
 ///
-/// Takes the whole record rather than the archetype (symbios-avatar #178): a
-/// quadruped's family centres its composites as well as its own axes, so a
-/// change of family carries both.
+/// A person's are offsets to what the composites derived. An animal's are its
+/// species, what it is crossed with, and how it differs from it.
+///
+/// Takes the whole record, as every section does, so that a host calls them
+/// all alike.
 pub fn body_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
-    let AvatarRecord {
-        archetype,
-        composites,
-        ..
-    } = record;
     let mut changed = false;
     egui::CollapsingHeader::new("body")
         .default_open(true)
-        .show(ui, |ui| match archetype {
+        .show(ui, |ui| match &mut record.archetype {
             Archetype::Humanoid(params) => {
                 // Envelope ranges (symbios-avatar #160), and the head's two
                 // skull axes join the panel: an exploration editor that
@@ -1039,545 +1014,16 @@ pub fn body_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
                     (-1.0, 1.0),
                 );
             }
-            Archetype::Quadruped(params) => changed |= quadruped_axes(ui, params, composites),
-            Archetype::Winged(params) => changed |= winged_axes(ui, params, composites),
             Archetype::Animal(params) => changed |= animal::body(ui, params),
             // An archetype this build does not know about is kept verbatim
             // rather than edited into something else — a panel that offered
             // sliders for it would write a body over one it cannot read.
-            Archetype::Unknown { type_name, .. } => {
-                ui.small(format!("{type_name} is not an archetype this build knows"));
+            unknown @ Archetype::Unknown { .. } => {
+                let name = unknown.name();
+                ui.small(format!("{name} is not an archetype this panel knows"));
             }
         });
     changed
-}
-
-/// A quadruped's body: its family, and the axes rolled around it.
-///
-/// `build` and `muscle` used to sit here and are gone (symbios-avatar #178):
-/// they retired into the `mass` and `bodyFat` composites, as the humanoid's
-/// did, and the composites section above carries both.
-fn quadruped_axes(
-    ui: &mut egui::Ui,
-    params: &mut QuadrupedParams,
-    composites: &mut symbios_avatar::Composites,
-) -> bool {
-    let mut changed = family_picker(ui, params, composites);
-    let stature = symbios_avatar::QuadrupedParams::height_envelope();
-    changed |= axis(ui, "height", &mut params.height, stature.0..=stature.1);
-    changed |= explored(ui, "body length", &mut params.body_length, 0.0, (-1.0, 1.0));
-    changed |= explored(ui, "chest depth", &mut params.chest_depth, 0.0, (-1.0, 1.0));
-    changed |= explored(ui, "leg length", &mut params.leg_length, 0.0, (-1.0, 1.0));
-    changed |= explored(ui, "stance", &mut params.stance, 0.0, (-1.0, 1.0));
-    changed |= chooser(ui, "feet", &mut params.feet, &Feet::ALL, Feet::name);
-    changed |= explored(ui, "neck length", &mut params.neck_length, 0.0, (-1.0, 1.0));
-    changed |= explored(
-        ui,
-        "neck carriage",
-        &mut params.neck_carriage,
-        0.0,
-        (-1.0, 1.0),
-    );
-    changed |= explored(ui, "head size", &mut params.head_size, 0.0, (-1.0, 1.0));
-    changed |= quadruped_head(ui, params);
-    changed |= explored(ui, "tail length", &mut params.tail_length, 0.0, (-1.0, 1.0));
-    changed |= explored(
-        ui,
-        "tail carriage",
-        &mut params.tail_carriage,
-        0.0,
-        (-1.0, 1.0),
-    );
-    // Last, because it is drawn over everything above (symbios-avatar #366):
-    // naturalistic to cute, the head, the face, the body and the legs at once.
-    changed |= explored(ui, "appeal", &mut params.appeal, 0.0, (-1.0, 1.0));
-    changed
-}
-
-/// A winged body (symbios-avatar #420): its family, its size and the six axes
-/// rolled around it, over the engine's envelopes; a bird's head (#422); and
-/// its surface (#423), a bird's plumage or a bat's or a glider's coat.
-///
-/// The panel says how the body stands, since that follows the family and no
-/// slider, and which of the head and the surface it does not wear.
-fn winged_axes(
-    ui: &mut egui::Ui,
-    params: &mut WingedParams,
-    composites: &mut symbios_avatar::Composites,
-) -> bool {
-    let mut changed = family_picker(ui, params, composites);
-    ui.small(match params.lineage().leading() {
-        WingedFamily::Bird => "It perches on its hind legs, as a bird does.",
-        WingedFamily::Bat => "It crawls on its wrists and its feet, as a bat does.",
-        WingedFamily::Glider => "It stands on all four, as a glider does.",
-    });
-    let size = WingedParams::size_envelope();
-    changed |= axis(ui, "size", &mut params.size, size.0..=size.1);
-    ui.small("size is its length from the bill or the nose to the root of the tail, in metres");
-    for (name, value) in [
-        ("wing length", &mut params.wing_length),
-        ("neck length", &mut params.neck_length),
-        ("leg length", &mut params.leg_length),
-        ("tail length", &mut params.tail_length),
-        ("head size", &mut params.head_size),
-    ] {
-        changed |= explored(ui, name, value, 0.0, (-1.0, 1.0));
-    }
-    // A bird's head (symbios-avatar #422): stored on every winged body, so a
-    // change of family carries them across and back, and drawn only where the
-    // head is a bird's. Over the engine's own envelope, as every axis here.
-    if params.lineage().leading() == WingedFamily::Bird {
-        for (name, value) in [
-            ("beak length", &mut params.beak_length),
-            ("beak hook", &mut params.beak_hook),
-            ("facial disc", &mut params.facial_disc),
-        ] {
-            changed |= explored(ui, name, value, 0.0, (-1.0, 1.0));
-        }
-        ui.small(
-            "at 0 an owl's: a short hooked beak in a full disc; a crow's beak is long and \
-             straight, a parrot's deep and hooked, and the disc is gone at -1. A hooked beak \
-             grips with two toes back, as an owl's and a parrot's do",
-        );
-    } else {
-        ui.small("a bat's and a glider's head has no beak or disc: those sliders are a bird's");
-    }
-    // Last of the axes, as on a beast: drawn over everything above, toward the
-    // young.
-    changed |= explored(ui, "appeal", &mut params.appeal, 0.0, (-1.0, 1.0));
-    // Its surface (symbios-avatar #423), the leading family's as the head is:
-    // both are stored on every winged body and carried across a change of
-    // family, and each paints only the family it belongs to, so the one that
-    // does not is said rather than offered.
-    if params.lineage().leading() == WingedFamily::Bird {
-        changed |= plumage_axes(ui, params);
-        ui.small(
-            "a bird's coat paints only its bare toes and talons: its feathers are its plumage",
-        );
-    } else {
-        changed |= winged_coat(ui, params);
-        ui.small("plumage is a bird's: a bat's and a glider's fur and membrane are its coat");
-    }
-    changed
-}
-
-/// The four kinds of bird the engine has a plumage preset for (symbios-avatar
-/// #423), by the name the panel shows them under.
-const PLUMAGE_PRESETS: [(&str, Plumage); 4] = [
-    ("owl", Plumage::OWL),
-    ("crow", Plumage::CROW),
-    ("parrot", Plumage::PARROT),
-    ("songbird", Plumage::SONGBIRD),
-];
-
-/// A bird's plumage (symbios-avatar #423): a colour per feather tract, the
-/// pattern drawn over them, the gloss, and the seed its marks are laid out
-/// from, with the engine's four kind presets and the one its head reads as
-/// above them.
-///
-/// **Edited on a copy, written back only on a change**: every colour is the
-/// free sRGB picker, which holds bytes where the record holds thousandths, and
-/// a widget that wrote back what it showed would move a stored colour by
-/// drawing it. The gloss is a slider on the wire's thousandths over the
-/// engine's own `0..=1`, so a stored gloss is always on it.
-///
-/// A colour that shows nowhere yet - the mark on a plain plumage, the disc and
-/// ruff on a head with no disc - says so, painted under its row rather than
-/// hovered, and stays live: it is kept for when it shows.
-fn plumage_axes(ui: &mut egui::Ui, params: &mut WingedParams) -> bool {
-    let mut plumage = params.plumage;
-    let head = params.plumage_for_head();
-    // The panel's own word for the head axis (see `winged_axes`): the disc is
-    // gone at -1.
-    let discless = params.facial_disc <= -1.0;
-    let mut changed = false;
-    egui::CollapsingHeader::new("plumage").show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.label("preset");
-            for (name, preset) in PLUMAGE_PRESETS {
-                if ui.selectable_label(plumage == preset, name).clicked() && plumage != preset {
-                    plumage = preset;
-                    changed = true;
-                }
-            }
-            if ui.button("match the head").clicked() && plumage != head {
-                plumage = head;
-                changed = true;
-            }
-        });
-        if let Some((name, _)) = PLUMAGE_PRESETS.iter().find(|(_, preset)| *preset == head) {
-            ui.weak(format!("its head reads as a {name}'s"));
-        }
-        let plain = plumage.pattern == PlumagePattern::Plain;
-        for (name, colour, unseen) in [
-            ("head", &mut plumage.head, None),
-            ("back and coverts", &mut plumage.upper, None),
-            ("breast and belly", &mut plumage.under, None),
-            ("flight feathers", &mut plumage.flight, None),
-            ("tail feathers", &mut plumage.tail, None),
-            (
-                "mark colour",
-                &mut plumage.mark,
-                plain.then_some("a plain plumage draws no marks: give it a pattern"),
-            ),
-            (
-                "disc",
-                &mut plumage.disc,
-                discless.then_some("this head has no disc to show it: see facial disc"),
-            ),
-            (
-                "ruff",
-                &mut plumage.ruff,
-                discless.then_some("this head has no ruff to show it: see facial disc"),
-            ),
-        ] {
-            ui.push_id(name, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(name);
-                    changed |= free_colour(ui, colour);
-                });
-                if let Some(unseen) = unseen {
-                    ui.weak(unseen);
-                }
-            });
-        }
-        changed |= chooser(
-            ui,
-            "pattern",
-            &mut plumage.pattern,
-            &PlumagePattern::ALL,
-            PlumagePattern::name,
-        );
-        changed |= axis(ui, "gloss", &mut plumage.gloss, 0.0..=1.0);
-        ui.horizontal(|ui| {
-            ui.label(format!("marks {}", plumage.marks));
-            if ui.button("throw again").clicked() {
-                plumage.marks = next_marks(plumage.marks);
-                changed = true;
-            }
-        });
-    });
-    if changed {
-        params.plumage = plumage;
-    }
-    changed
-}
-
-/// The names a winged body's coat channels are shown by: a beast's, but for
-/// the bare parts, since a bat or a glider has no hooves and no pads.
-const WINGED_CHANNELS: [(&str, CoatChannel); 7] = [
-    ("dark", CoatChannel::Dark),
-    ("light", CoatChannel::Light),
-    ("white markings", CoatChannel::White),
-    ("bare skin", CoatChannel::Leather),
-    ("claws", CoatChannel::Horn),
-    ("mane", CoatChannel::Mane),
-    ("tail", CoatChannel::Tail),
-];
-
-/// A bat's or a glider's coat (symbios-avatar #423): the beast's own section
-/// ([`coat_loci`]) on `WingedParams::coat`.
-///
-/// **Absent until somebody picks**: while the record stores none the body
-/// wears its leading family's own (`WingedFamily::default_coat`), and the
-/// section shows that and writes nothing - it edits a copy, and stores it only
-/// on the first edit. A stored coat has a way back to the family's own, which
-/// stores none again, so a body changed family later wears the new family's.
-fn winged_coat(ui: &mut egui::Ui, params: &mut WingedParams) -> bool {
-    let stored = params.coat;
-    let mut coat = stored.unwrap_or_else(|| params.lineage().leading().default_coat());
-    let mut changed = false;
-    let mut back = false;
-    egui::CollapsingHeader::new("coat").show(ui, |ui| {
-        if stored.is_none() {
-            ui.weak("wears its family's own coat until one is picked");
-        } else if ui.button("back to its family's own").clicked() {
-            back = true;
-        }
-        changed |= coat_loci(ui, &mut coat, &WINGED_CHANNELS, |_, _| None);
-    });
-    if back {
-        params.coat = None;
-        return true;
-    }
-    if changed {
-        params.coat = Some(coat);
-    }
-    changed
-}
-
-/// A quadruped's face (symbios-avatar #367): the muzzle and how it is set,
-/// the eyes, the ears, the nose, the whiskers, and what it wears on its head.
-///
-/// The parts the engine stores rather than reads off an axis - the pupils,
-/// the nose - are a row of choices each, where a creator overrides
-/// what a family gave: a dog with a cat's eyes is a choice somebody made.
-/// **Until the next family pick**, which hands the new family's own over
-/// (`set_kind`) - only a part one of the body's families has survives one.
-fn quadruped_head(ui: &mut egui::Ui, params: &mut QuadrupedParams) -> bool {
-    let mut changed = false;
-    for (name, value) in [
-        ("muzzle length", &mut params.muzzle_length),
-        ("muzzle breadth", &mut params.muzzle_breadth),
-        ("stop", &mut params.stop),
-        ("eye set", &mut params.eye_set),
-    ] {
-        changed |= explored(ui, name, value, 0.0, (-1.0, 1.0));
-    }
-    changed |= chooser(ui, "pupils", &mut params.pupil, &Pupil::ALL, Pupil::name);
-    for (name, value) in [
-        ("ear size", &mut params.ear_size),
-        ("ear tips", &mut params.ear_point),
-        ("ear carriage", &mut params.ear_carriage),
-    ] {
-        changed |= explored(ui, name, value, 0.0, (-1.0, 1.0));
-    }
-    changed |= chooser(ui, "nose", &mut params.nose, &Nose::ALL, Nose::name);
-    changed |= explored(ui, "whiskers", &mut params.whiskers, 0.0, (-1.0, 1.0));
-    changed |= ornaments(ui, params);
-    changed
-}
-
-/// What a beast wears on its head (symbios-avatar #402), a section of its own: a row
-/// a kind, each with an on-off control and, while on, its sliders and colours.
-///
-/// Turning a piece on gives it the engine's own good one of its kind, and nothing
-/// here writes unless it is touched: a slider's range and step are the record's own,
-/// and a colour stays off the picker's byte grid until one is picked. **A re-roll of
-/// an unlocked head takes every piece off** and puts on what its seed draws, usually
-/// nothing (symbios-avatar #403); the head's lock keeps them.
-fn ornaments(ui: &mut egui::Ui, params: &mut QuadrupedParams) -> bool {
-    let mut changed = false;
-    egui::CollapsingHeader::new("head ornaments").show(ui, |ui| {
-        for (name, kind) in [
-            ("single horn", OrnamentKind::Horn),
-            ("paired horns", OrnamentKind::PairedHorns),
-            ("upper fangs", OrnamentKind::UpperFangs),
-            ("lower fangs", OrnamentKind::LowerFangs),
-            ("tusks", OrnamentKind::Tusks),
-            ("antlers", OrnamentKind::Antlers),
-        ] {
-            ui.push_id(kind.name(), |ui| {
-                changed |= ornament_row(ui, name, kind, &mut params.ornaments);
-            });
-        }
-    });
-    changed
-}
-
-/// One kind of piece: on or off, and while on, everything it is shaped by.
-fn ornament_row(
-    ui: &mut egui::Ui,
-    name: &str,
-    kind: OrnamentKind,
-    ornaments: &mut Ornaments,
-) -> bool {
-    let mut changed = false;
-    let mut worn = ornaments.get(kind).is_some();
-    if ui.checkbox(&mut worn, name).changed() {
-        ornaments.wear(kind, worn);
-        changed = true;
-    }
-    if let Some(piece) = ornaments.get_mut(kind) {
-        ui.indent(kind.name(), |ui| {
-            changed |= ornament_shape(ui, piece);
-        });
-    }
-    if let (OrnamentKind::Antlers, Some(antlers)) = (kind, &mut ornaments.antlers) {
-        ui.indent("branching", |ui| {
-            let (fewest, most) = POINTS_RANGE;
-            changed |= ui
-                .add(egui::Slider::new(&mut antlers.points, fewest..=most).text("points"))
-                .changed();
-            changed |= axis(ui, "fork", &mut antlers.fork, FORK_RANGE.0..=FORK_RANGE.1);
-        });
-    }
-    changed
-}
-
-/// The shape and colours every piece shares, over the engine's own envelopes.
-fn ornament_shape(ui: &mut egui::Ui, piece: &mut Ornament) -> bool {
-    let mut changed = false;
-    for (name, value, (low, high)) in [
-        ("length", &mut piece.length, LENGTH_RANGE),
-        ("thickness", &mut piece.thickness, THICKNESS_RANGE),
-        ("taper", &mut piece.taper, TAPER_RANGE),
-        ("curve", &mut piece.curve, CURVE_RANGE),
-        ("flutes", &mut piece.flutes, FLUTES_RANGE),
-    ] {
-        changed |= axis(ui, name, value, low..=high);
-    }
-    // Greyed with its reason painted: a tube with no flutes looks the same at any
-    // twist, and hover text does not fire on what is disabled (#1289's rule).
-    let fluted = piece.flutes > 0.0;
-    ui.add_enabled_ui(fluted, |ui| {
-        changed |= axis(ui, "twist", &mut piece.twist, TWIST_RANGE.0..=TWIST_RANGE.1);
-    });
-    if !fluted {
-        ui.weak("a smooth piece has nothing to twist: give it flutes");
-    }
-    changed |= ornament_colour(ui, "base", &mut piece.base);
-    changed |= ornament_colour(ui, "tip", &mut piece.tip);
-    changed
-}
-
-/// One of a piece's colours: the engine's presets and a free picker, as a coat's
-/// channel offers (symbios-avatar #401). Written only when one is clicked or picked.
-fn ornament_colour(ui: &mut egui::Ui, name: &str, colour: &mut [f32; 3]) -> bool {
-    let mut changed = false;
-    ui.push_id(name, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(name);
-            for (swatch_name, tone) in ORNAMENT_SWATCHES {
-                let marked = tone
-                    .iter()
-                    .zip(colour.iter())
-                    .all(|(a, b)| (a - b).abs() < 0.004);
-                let button = egui::Button::new(if marked { "•" } else { " " })
-                    .fill(swatch(symbios_avatar::Vec3::from_array(tone)))
-                    .min_size(egui::vec2(18.0, 18.0));
-                if ui.add(button).on_hover_text(swatch_name).clicked() {
-                    *colour = tone;
-                    changed = true;
-                }
-            }
-            changed |= free_colour(ui, colour);
-        });
-    });
-    changed
-}
-
-/// A stored part's choices as a row of labels, the current one selected
-/// (symbios-avatar #367). Writes, and reports a change, only on a click that
-/// picks something other than what is already there. The row wraps, since a
-/// coat's pattern has eight (symbios-avatar #368).
-fn chooser<T: Copy + PartialEq>(
-    ui: &mut egui::Ui,
-    label: &str,
-    value: &mut T,
-    choices: &[T],
-    name: fn(T) -> &'static str,
-) -> bool {
-    let mut changed = false;
-    ui.horizontal_wrapped(|ui| {
-        ui.label(label);
-        for &choice in choices {
-            if ui
-                .selectable_label(*value == choice, name(choice))
-                .clicked()
-                && *value != choice
-            {
-                *value = choice;
-                changed = true;
-            }
-        }
-    });
-    changed
-}
-
-/// Which kind of animal a body is, and whether it is a cross: a quadruped's
-/// (symbios-avatar #366) and a winged body's (#420), any plan blended from
-/// families, through the engine's own [`Blended`] and [`Kin`].
-///
-/// **A pick goes through [`Blended::set_lineage`], never into the fields.**
-/// The geometry reads only the axes, and a family is where a roll centres
-/// them, so writing the field alone would change nothing on screen;
-/// `set_lineage` - what `QuadrupedParams::set_kind` and
-/// `WingedParams::set_kind` call - carries the body's character to the new
-/// centre instead - a long-legged dog becomes a long-legged cat - and a
-/// cross's blend slider morphs the body between its two families as it is
-/// dragged. Picking a cross starts it half way, and the blend is only offered
-/// on a cross. The composites the family centres are carried the same way
-/// (`CompositePriors::carry`).
-fn family_picker<P>(
-    ui: &mut egui::Ui,
-    params: &mut P,
-    composites: &mut symbios_avatar::Composites,
-) -> bool
-where
-    P: Blended + BodyPlan + Copy + Send + Sync + 'static,
-{
-    // **A drag re-kinds from where it began** (the P1 critic). Each frame of a
-    // dragged blend used to re-centre from the last frame's body, and every
-    // frame quantises, so the rounding summed over the drag: a dog crossed with
-    // a horse dragged from a quarter to three quarters came out 6 cm taller
-    // than one set there, and its body fat never moved at all. So the body as
-    // it was when the gesture began is kept, and every frame of it re-kinds
-    // from that: a drag lands where a jump would (#1599's lesson in the
-    // overlands editor - remember what was asked, not what was last shown).
-    // Kept per plan, so a body switched mid-drag finds no other plan's origin.
-    let origin_id = ui.id().with(("kind origin", std::any::type_name::<P>()));
-    let origin: Option<(P, symbios_avatar::Composites)> = ui.data(|data| data.get_temp(origin_id));
-    let was = params.lineage();
-    let Lineage {
-        mut family,
-        mut hybrid,
-        mut blend,
-    } = was;
-    ui.horizontal(|ui| {
-        ui.label("family");
-        for &kind in P::Kin::ALL {
-            if ui.selectable_label(family == kind, kind.name()).clicked() {
-                family = kind;
-            }
-        }
-    });
-    ui.horizontal(|ui| {
-        ui.label("crossed with");
-        if ui.selectable_label(hybrid.is_none(), "none").clicked() {
-            hybrid = None;
-        }
-        for &kind in P::Kin::ALL.iter().filter(|&&kind| kind != family) {
-            if ui
-                .selectable_label(hybrid == Some(kind), kind.name())
-                .clicked()
-                && hybrid != Some(kind)
-            {
-                if hybrid.is_none() {
-                    blend = 0.5;
-                }
-                hybrid = Some(kind);
-            }
-        }
-    });
-    let mut held = false;
-    if hybrid.is_some() {
-        // `axis`'s slider, kept here for the response a gesture is read from.
-        let response = ui.add(
-            egui::Slider::new(&mut blend, 0.0..=1.0)
-                .text("blend")
-                .step_by(0.001)
-                .fixed_decimals(3),
-        );
-        held = response.dragged() || response.is_pointer_button_down_on();
-    }
-    let base = match origin {
-        Some(origin) if held => origin,
-        _ => (*params, *composites),
-    };
-    ui.data_mut(|data| {
-        if held {
-            data.insert_temp(origin_id, base);
-        } else {
-            data.remove::<(P, symbios_avatar::Composites)>(origin_id);
-        }
-    });
-    if (family, hybrid, blend) == (was.family, was.hybrid, was.blend) {
-        return false;
-    }
-    // The family centres the composites too (symbios-avatar #178), so they are
-    // carried with the plan's own axes: a slight dog becomes a slight horse.
-    let (mut kind, mut carried) = base;
-    let before = kind.composite_priors();
-    kind.set_lineage(Lineage {
-        family,
-        hybrid,
-        blend,
-    });
-    before.carry(&kind.composite_priors(), &mut carried);
-    *params = kind;
-    *composites = carried;
-    true
 }
 
 /// One complexion swatch's colour, as egui wants it.
@@ -1596,17 +1042,22 @@ fn swatch(tone: symbios_avatar::Vec3) -> egui::Color32 {
     egui::Color32::from_rgb(byte(tone.x), byte(tone.y), byte(tone.z))
 }
 
+/// Whether a complexion is what this body is painted from: a person, and the
+/// default person the engine builds for a body it does not know.
+fn painted_as_a_person(archetype: &Archetype) -> bool {
+    matches!(
+        archetype,
+        Archetype::Humanoid(_) | Archetype::Unknown { .. }
+    )
+}
+
 /// Complexion.
 ///
-/// Drawn for every body painted from one, which a quadruped is not
+/// Drawn for every body painted from one, which an animal is not
 /// (symbios-avatar #368): it wears a coat, [`coat_axes`], and its stored
-/// complexion moves nothing on it. Nor is a winged body (symbios-avatar
-/// #420), painted in its plumage or its coat (#423).
+/// complexion moves nothing on it.
 pub fn skin_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
-    if matches!(
-        record.archetype,
-        Archetype::Quadruped(_) | Archetype::Winged(_) | Archetype::Animal(_)
-    ) {
+    if !painted_as_a_person(&record.archetype) {
         return false;
     }
     let mut changed = false;
@@ -1656,236 +1107,20 @@ pub fn skin_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
     changed
 }
 
-/// A quadruped's coat (symbios-avatar #368): its loci, how rich its red
-/// runs, an unnatural palette, and the seed its marks are laid out from.
+/// What an animal wears (symbios-avatar #368): one of the coats its species is
+/// seen in or another's, where the marks of it lie, and any colour of its own
+/// over the coat's (symbios-avatar #401). The section is called by what the
+/// species is clad in, a coat, a plumage, scales or skin, and its colours are
+/// named to go with it.
 ///
-/// Drawn here only for a quadruped, which wears a coat where a person wears a
-/// complexion. A bat- or glider-led winged body wears one too (symbios-avatar
-/// #423), and its section is in the body's own panel beside its family, since
-/// whether it wears a coat or a plumage follows the family (`winged_axes`);
-/// both draw `coat_loci`. The loci are a row of choices or a box each, as the stored
-/// parts are, because the engine derives the colours from them: a liver dog
-/// is the black dog's coat with one locus turned, and this is where it is
-/// turned. The marks are a seed, thrown again rather than slid, because
-/// neighbouring seeds lay out unrelated marks and a slider over them would
-/// promise a nearness that is not there.
-///
-/// Under them, any colour for what the loci would otherwise derive
-/// (symbios-avatar #401): each one a row of the engine's presets, a free picker
-/// and a way back to following the coat.
+/// The marks are a seed, thrown again rather than slid, because neighbouring
+/// seeds lay out unrelated marks and a slider over them would promise a
+/// nearness that is not there.
 pub fn coat_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
-    let params = match &mut record.archetype {
-        Archetype::Quadruped(params) => params,
-        Archetype::Animal(params) => return animal::coat(ui, params),
-        _ => return false,
-    };
-    let (nose, feet, mane) = (params.nose, params.feet, params.fur.mane);
-    let mut changed = false;
-    egui::CollapsingHeader::new("coat").show(ui, |ui| {
-        changed |= coat_loci(ui, &mut params.coat, &BEAST_CHANNELS, |channel, coat| {
-            unseen_channel(channel, coat, nose, feet, mane)
-        });
-    });
-    changed
-}
-
-/// The names a beast's coat channels are shown by, in [`coat_loci`]'s order.
-const BEAST_CHANNELS: [(&str, CoatChannel); 7] = [
-    ("dark", CoatChannel::Dark),
-    ("light", CoatChannel::Light),
-    ("white markings", CoatChannel::White),
-    ("nose and pads", CoatChannel::Leather),
-    ("claws and hooves", CoatChannel::Horn),
-    ("mane", CoatChannel::Mane),
-    ("tail", CoatChannel::Tail),
-];
-
-/// What a coat's section holds, whoever wears it: the loci, the intensity, the
-/// palette, the marks' seed, and under them its colours, each channel by the
-/// name `channels` gives it and saying what `unseen` says of it. Whether
-/// anything was written.
-///
-/// A beast's [`coat_axes`] and a bat's or a glider's (symbios-avatar #423,
-/// `winged_coat`) both draw it, inside a "coat" header of their own.
-fn coat_loci(
-    ui: &mut egui::Ui,
-    coat: &mut Coat,
-    channels: &[(&str, CoatChannel)],
-    unseen: impl Fn(CoatChannel, &Coat) -> Option<&'static str>,
-) -> bool {
-    let mut changed = chooser(
-        ui,
-        "pigment",
-        &mut coat.pigment,
-        &Pigment::ALL,
-        Pigment::name,
-    );
-    changed |= ui.checkbox(&mut coat.dilute, "dilute").changed();
-    changed |= chooser(ui, "agouti", &mut coat.agouti, &Agouti::ALL, Agouti::name);
-    changed |= chooser(
-        ui,
-        "pattern",
-        &mut coat.pattern,
-        &Pattern::ALL,
-        Pattern::name,
-    );
-    changed |= chooser(ui, "white", &mut coat.white, &White::ALL, White::name);
-    ui.horizontal_wrapped(|ui| {
-        for (name, locus) in [
-            ("points", &mut coat.points),
-            ("merle", &mut coat.merle),
-            ("roan", &mut coat.roan),
-            ("dun", &mut coat.dun),
-            ("tortie", &mut coat.tortie),
-        ] {
-            changed |= ui.checkbox(locus, name).changed();
-        }
-    });
-    changed |= explored(ui, "intensity", &mut coat.intensity, 0.0, (-1.0, 1.0));
-    changed |= chooser(
-        ui,
-        "palette",
-        &mut coat.fantasy,
-        &Fantasy::ALL,
-        Fantasy::name,
-    );
-    ui.horizontal(|ui| {
-        ui.label(format!("marks {}", coat.marks));
-        if ui.button("throw again").clicked() {
-            coat.marks = next_marks(coat.marks);
-            changed = true;
-        }
-    });
-    egui::CollapsingHeader::new("colours").show(ui, |ui| {
-        for &(name, channel) in channels {
-            let why = unseen(channel, &*coat);
-            changed |= coat_channel(ui, name, channel, coat, why);
-        }
-    });
-    changed
-}
-
-/// Why a colour picked for `channel` shows nowhere on this beast yet, if it does
-/// not. Painted rather than hovered, and the row stays live: a colour can be picked
-/// ahead of the mark that will show it, and is kept.
-fn unseen_channel(
-    channel: CoatChannel,
-    coat: &Coat,
-    nose: Nose,
-    feet: Feet,
-    mane: f32,
-) -> Option<&'static str> {
-    let plain = coat.agouti == Agouti::Solid && coat.pattern == Pattern::None;
-    let unseen = match channel {
-        CoatChannel::Dark => plain && coat.pigment == Pigment::Red && !coat.dun,
-        CoatChannel::Light => {
-            plain
-                && coat.pigment != Pigment::Red
-                && !(coat.points || coat.dun || coat.tortie || coat.merle)
-        }
-        CoatChannel::White => coat.white == White::None && !coat.roan,
-        CoatChannel::Leather => nose == Nose::Soft && feet == Feet::Hooves,
-        CoatChannel::Horn => feet == Feet::Pads,
-        CoatChannel::Mane => mane <= 0.0,
-        CoatChannel::Tail => false,
-    };
-    unseen.then_some(match channel {
-        CoatChannel::Dark => "this coat draws nothing in its dark yet: give it a pattern",
-        CoatChannel::Light => "this coat shows its light only on its belly: give it a pattern",
-        CoatChannel::White => "this coat has no white on it yet: give it some",
-        CoatChannel::Leather => "a soft muzzle and hooves show no leather",
-        CoatChannel::Horn => "sheathed claws show no horn",
-        _ => "this beast grows no mane yet: see fur",
-    })
-}
-
-/// One colour of a coat (symbios-avatar #401): the engine's presets for it, a free
-/// picker, and a way back to following the coat.
-///
-/// The same pair [`ramped_colour`] offers, for its reasons, and a colour nobody
-/// touches is written back no more than there: until one is picked the picker opens
-/// on what the loci paint, read from the engine each frame, and the record holds
-/// nothing. A marker on a swatch means it was picked; a coat that happens to derive
-/// that colour has picked nothing.
-fn coat_channel(
-    ui: &mut egui::Ui,
-    name: &str,
-    channel: CoatChannel,
-    coat: &mut Coat,
-    unseen: Option<&str>,
-) -> bool {
-    let picked = coat.colours.get(channel);
-    let mut colour = picked.unwrap_or_else(|| coat_colour(coat, channel));
-    let mut changed = false;
-    let mut follow = false;
-    ui.push_id(channel.name(), |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(name);
-            for (swatch_name, tone) in coat_swatches(channel) {
-                let marked = picked.is_some_and(|colour| {
-                    tone.iter()
-                        .zip(colour.iter())
-                        .all(|(a, b)| (a - b).abs() < 0.004)
-                });
-                let button = egui::Button::new(if marked { "•" } else { " " })
-                    .fill(swatch(symbios_avatar::Vec3::from_array(tone)))
-                    .min_size(egui::vec2(18.0, 18.0));
-                if ui.add(button).on_hover_text(swatch_name).clicked() {
-                    colour = tone;
-                    changed = true;
-                }
-            }
-            changed |= free_colour(ui, &mut colour);
-            if picked.is_none() {
-                ui.weak("follows the coat");
-            } else if ui.button("follow the coat").clicked() {
-                follow = true;
-            }
-        });
-        if let Some(unseen) = unseen {
-            ui.weak(unseen);
-        }
-    });
-    if follow {
-        *coat.colours.get_mut(channel) = None;
-        return true;
+    match &mut record.archetype {
+        Archetype::Animal(params) => animal::coat(ui, params, &record.extras),
+        _ => false,
     }
-    if changed {
-        *coat.colours.get_mut(channel) = Some(colour);
-    }
-    changed
-}
-
-/// A quadruped's fur (symbios-avatar #369): how long it grows in each zone
-/// where a beast grows long hair, none at zero.
-///
-/// Drawn only for a quadruped: a winged body grows no fur the engine builds
-/// (symbios-avatar #420). A slider each, over the engine's envelope for
-/// a length: none to long, and past long into the exploration range, where
-/// the engine's own ceiling thins the cards rather than letting the body
-/// past its budget. And one that is not a length (symbios-avatar #389): how
-/// stiff the mane is, flat at nothing and straight up off the crest at the top,
-/// its length staying what the mane's own slider says, over the engine's own
-/// stored range.
-pub fn fur_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
-    let Archetype::Quadruped(params) = &mut record.archetype else {
-        return false;
-    };
-    let fur = &mut params.fur;
-    let mut changed = false;
-    egui::CollapsingHeader::new("fur").show(ui, |ui| {
-        for (name, length) in [
-            ("mane", &mut fur.mane),
-            ("ruff", &mut fur.ruff),
-            ("tail", &mut fur.tail),
-            ("feathering", &mut fur.feathering),
-            ("ear tufts", &mut fur.tufts),
-        ] {
-            changed |= explored(ui, name, length, 0.0, (0.0, 1.0));
-        }
-        changed |= axis(ui, "mane stiffness", &mut fur.mane_stiffness, 0.0..=1.0);
-    });
-    changed
 }
 
 /// The marks seed thrown after `marks`: a step through all 65 536 that
@@ -1896,7 +1131,7 @@ fn next_marks(marks: u16) -> u16 {
     marks.wrapping_mul(0x9e35).wrapping_add(0x79b9)
 }
 
-/// How the eyes are shaped and set. An animal of the families has a slider for
+/// How the eyes are shaped and set. An animal has a slider for
 /// its eyes among its own and their colour in its coat.
 pub fn eye_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
     if matches!(record.archetype, Archetype::Animal(_)) {
@@ -1976,15 +1211,31 @@ pub fn face_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
 /// here the day it does, with its own styles, its own sliders and its own word
 /// for what each slider does to it.
 ///
-/// Drawn for a person, and for an animal of the families with what fits one:
-/// there what its species is born with stands first, to be changed or taken
-/// away. An older beast has its ornaments, which its own panel holds.
+/// Drawn for a person, and for an animal with what fits one: there what its
+/// species is born with stands first, to be changed or taken away. **An animal
+/// that flies by birth is offered none** (`Family::flies`): the engine grows
+/// nothing on a bird, and a bat's own wings are where the others would go. Its
+/// section says so in one line, with the way to be rid of pieces the record
+/// brings from a body that wore some.
 pub fn extra_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
-    let (offered, own): (Vec<&'static extras::Kind>, &[Born]) = match &record.archetype {
-        Archetype::Animal(params) => (extras::animal_kinds().collect(), params.kind().born),
-        other if other.anatomy().human_trunk() => (extras::kinds().collect(), &[]),
+    if let Archetype::Animal(params) = &record.archetype
+        && params.kind().family.flies()
+    {
+        return no_extras(ui, &mut record.extras);
+    }
+    // Whose they are, for what grows on one animal and not on another.
+    let on = match &record.archetype {
+        Archetype::Animal(params) => Some(params.kind()),
+        other if other.anatomy().human_trunk() => None,
         _ => return false,
     };
+    let offered: Vec<&'static extras::Kind> = match on {
+        Some(on) => extras::animal_kinds()
+            .filter(|kind| animal::grows(on, kind))
+            .collect(),
+        None => extras::kinds().collect(),
+    };
+    let own: &[Born] = on.map_or(&[], |on| on.born);
     let mut changed = false;
     egui::CollapsingHeader::new("extras").show(ui, |ui| {
         changed |= animal::born(ui, &offered, own, &mut record.extras);
@@ -1997,7 +1248,7 @@ pub fn extra_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
                 continue;
             }
             ui.push_id(("extra", at), |ui| {
-                let (moved, drop) = extra_piece(ui, &offered, piece, own);
+                let (moved, drop) = extra_piece(ui, &offered, piece, own, on);
                 changed |= moved;
                 if drop {
                     dropped = Some(at);
@@ -2006,6 +1257,28 @@ pub fn extra_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
         }
         if let Some(at) = dropped {
             record.extras.remove(at);
+            changed = true;
+        }
+    });
+    changed
+}
+
+/// What stands in the catalogue's place on an animal that flies. Whether what it
+/// carried was taken off.
+fn no_extras(ui: &mut egui::Ui, worn: &mut Vec<Extra>) -> bool {
+    let mut changed = false;
+    egui::CollapsingHeader::new("extras").show(ui, |ui| {
+        ui.small("Nothing is put on an animal that flies: it has what it was born with.");
+        // A person's horns stay on the record of the bat it became, and the
+        // engine draws them there.
+        let carried = worn.iter().filter(|piece| piece.style != extras::NONE);
+        let carried = carried.count();
+        if carried > 0
+            && ui
+                .button(format!("take off the {carried} it carries"))
+                .clicked()
+        {
+            worn.retain(|piece| piece.style == extras::NONE);
             changed = true;
         }
     });
@@ -2048,12 +1321,14 @@ fn add_extra(ui: &mut egui::Ui, offered: &[&'static extras::Kind], worn: &mut Ve
 
 /// One piece a body wears: its style, its sliders and its colours. Whether it
 /// changed, and whether its entry is to go. `own` is one of a kind the animal
-/// is born with, and there it can be taken off or be as it was born.
+/// is born with, and there it can be taken off or be as it was born. `on` is the
+/// animal's species, for the sliders that do something there.
 fn extra_piece(
     ui: &mut egui::Ui,
     offered: &[&'static extras::Kind],
     piece: &mut Extra,
     own: bool,
+    on: Option<&Species>,
 ) -> (bool, bool) {
     let known = offered.iter().find(|kind| kind.name == piece.kind);
     let style = known.and_then(|kind| kind.style(&piece.style).or(kind.styles.first()));
@@ -2082,9 +1357,13 @@ fn extra_piece(
             });
             let (Some(kind), Some(style)) = (known, style) else {
                 // Painted, not hovered, for the reason `kept_unknown` gives.
-                ui.small(
-                    "this build cannot draw this piece; it is kept as it is unless you take it off",
-                );
+                let elsewhere = extras::animal_kinds().any(|kind| kind.name == piece.kind);
+                let why = if on.is_some() && elsewhere {
+                    "this does not grow on this animal"
+                } else {
+                    "this build cannot draw this piece"
+                };
+                ui.small(format!("{why}; it is kept as it is unless you take it off"));
                 return;
             };
             ui.horizontal_wrapped(|ui| {
@@ -2097,12 +1376,19 @@ fn extra_piece(
                 }
             });
             for &(slider, name) in style.sliders {
+                if on.is_some_and(|on| animal::is_idle(on, kind.name, style.name, slider)) {
+                    continue;
+                }
                 let (low, high) = extras::REACH;
                 changed |= axis(ui, name, piece.at_mut(slider), low..=high);
             }
-            changed |= own_colour(ui, "colour", &mut piece.colour, style.colour);
-            changed |= own_colour(ui, "second colour", &mut piece.tip, style.tip);
-            changed |= own_glow(ui, &mut piece.glow, style.glow);
+            if on.is_none() || !animal::is_skin(kind.name, style.name) {
+                changed |= own_colour(ui, "colour", &mut piece.colour, style.colour);
+                changed |= own_colour(ui, "second colour", &mut piece.tip, style.tip);
+            }
+            if on.is_none_or(|on| animal::can_glow(on, kind.name, style.name)) {
+                changed |= own_glow(ui, &mut piece.glow, style.glow);
+            }
         });
     (changed, drop)
 }
@@ -2999,14 +2285,19 @@ pub fn explored(
 /// shown cannot lag what is set.
 pub fn derived(ui: &mut egui::Ui, record: &AvatarRecord) {
     egui::CollapsingHeader::new("derived").show(ui, |ui| {
-        // A winged body's size is a length along it, not a height (symbios-avatar
-        // #420), so its fractions are of that and it is not set against the
-        // height the cage reaches.
+        // How high an animal stands is said where it is measured on a living
+        // one: a horse at the withers, a bird at the crown.
         let (stature, measure) = match &record.archetype {
             Archetype::Humanoid(params) => (params.height, "stature"),
-            Archetype::Quadruped(params) => (params.height, "stature"),
-            Archetype::Winged(params) => (params.size, "length"),
-            Archetype::Animal(params) => (params.animal().tall, "withers"),
+            Archetype::Animal(params) => {
+                let animal = params.animal();
+                let at = if animal.bird.is_some() {
+                    "crown"
+                } else {
+                    "withers"
+                };
+                (animal.tall, at)
+            }
             Archetype::Unknown { .. } => {
                 ui.small("nothing to derive from a body this build cannot read");
                 return;
@@ -3207,55 +2498,48 @@ fn to_json(record: &AvatarRecord) -> String {
     serde_json::to_string_pretty(record).unwrap_or_else(|error| format!("// {error}"))
 }
 
-/// The triangle target a person is judged by: the engine's
-/// `TRIANGLE_TARGET`, 26,700 on the WebGL2 tier (symbios-avatar's
-/// docs/budget.md, "The numbers and where they live").
+/// The triangle target a person is judged by: the engine's `TRIANGLES`, on the
+/// WebGL2 tier.
 ///
 /// **A copy, because the engine does not export it**: it lives in the
 /// engine's `tests/budget.rs`, where the sweeps that hold every body under it
-/// are. Re-read that table when the engine moves it; it moved from 33,500
-/// when the engine's milestone #16 banked what it took off a person (#63),
-/// and from 25,000 when its milestone #25 re-meshed the chin and the neck and
-/// re-tightened the target to the finished bodies (#67). A winged body's is
-/// public, and read from the engine itself ([`triangle_ceiling`]).
-pub const TRIANGLE_TARGET: usize = 26_700;
+/// are. Re-read it when the engine moves it; it did last when people were made
+/// anew (#68). An animal's are
+/// [`ANIMAL_TRIANGLE_TARGET`] and [`MANY_HEADED_TRIANGLE_TARGET`].
+pub const TRIANGLE_TARGET: usize = 25_450;
 
-/// The triangle target a beast is judged by: the engine's
-/// `BEAST_TRIANGLE_TARGET`, 29,800, a copy for [`TRIANGLE_TARGET`]'s reason.
+/// What an animal with one head and one tail may draw: a bird with all its
+/// feathers, a bat with its wings, a beast with the horns, the wings and
+/// whatever else it is born with or a fable gave it. The engine's own budget
+/// test holds them to it, a copy for [`TRIANGLE_TARGET`]'s reason.
 ///
-/// A beast's own since the engine's milestone #16 (#63): the person's target
-/// came down under the dearest beast, which did not change, so the engine
-/// holds beasts where they stand instead.
-pub const BEAST_TRIANGLE_TARGET: usize = 29_800;
-
-/// What an animal of a species with one head and one tail may draw, with the
-/// horns, the wings and whatever else it is born with or a fable gave it: what
-/// the engine's own budget test holds it to.
-pub const ANIMAL_TRIANGLE_TARGET: usize = 23_000;
+/// A beast born with nothing is held to 17,000 there. That is not said apart
+/// here, because a creator may put on it what another is born with.
+pub const ANIMAL_TRIANGLE_TARGET: usize = 27_000;
 
 /// What an animal with five heads and nine tails may draw, the most a record
 /// can ask for: see [`ANIMAL_TRIANGLE_TARGET`].
 pub const MANY_HEADED_TRIANGLE_TARGET: usize = 55_000;
 
-/// The triangle ceiling the body a record describes is built under: a winged
-/// body's own (`symbios_avatar::wing::MAX_TRIANGLES`, symbios-avatar #421 and
-/// #423), which its cards are fitted to; [`BEAST_TRIANGLE_TARGET`] for a
-/// beast; and [`TRIANGLE_TARGET`] for a person and for an archetype this
-/// build does not know, which the engine builds as its default person.
+/// The triangle ceiling the body a record describes is built under: an
+/// animal's by how many heads and tails it has, and [`TRIANGLE_TARGET`] for a
+/// person and for an archetype this build does not know, which the engine
+/// builds as its default person.
+///
+/// A bird has one head and one tail whatever its record says, because the
+/// engine builds it with no more.
 #[must_use]
 pub fn triangle_ceiling(archetype: &Archetype) -> usize {
     match archetype {
-        Archetype::Winged(_) => symbios_avatar::wing::MAX_TRIANGLES,
-        Archetype::Quadruped(_) => BEAST_TRIANGLE_TARGET,
         Archetype::Animal(params) => {
             let animal = params.animal();
-            if animal.heads > 1 || animal.tails > 1 {
+            if animal.bird.is_none() && (animal.heads > 1 || animal.tails > 1) {
                 MANY_HEADED_TRIANGLE_TARGET
             } else {
                 ANIMAL_TRIANGLE_TARGET
             }
         }
-        Archetype::Humanoid(_) | Archetype::Unknown { .. } => TRIANGLE_TARGET,
+        _ => TRIANGLE_TARGET,
     }
 }
 
@@ -3342,146 +2626,7 @@ pub fn measure_aperture(body: Option<&AvatarBody>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use symbios_avatar::{CoatColours, Family, LockSet};
-
-    /// A quadruped's axes, for [`axes`]: its own list, since a beast's
-    /// body, face, coat and fur put [`axes`] past a hundred lines.
-    fn beast_axes(p: &QuadrupedParams) -> Vec<(&'static str, f32)> {
-        vec![
-            ("height", p.height),
-            ("body_length", p.body_length),
-            ("leg_length", p.leg_length),
-            ("neck_length", p.neck_length),
-            ("head_size", p.head_size),
-            ("tail_length", p.tail_length),
-            // symbios-avatar #366: the cross's blend and the six axes
-            // the families brought.
-            ("blend", p.blend),
-            ("muzzle_length", p.muzzle_length),
-            ("stance", p.stance),
-            ("neck_carriage", p.neck_carriage),
-            ("tail_carriage", p.tail_carriage),
-            ("chest_depth", p.chest_depth),
-            ("appeal", p.appeal),
-            // symbios-avatar #367: the face's.
-            ("muzzle_breadth", p.muzzle_breadth),
-            ("stop", p.stop),
-            ("eye_set", p.eye_set),
-            ("ear_size", p.ear_size),
-            ("ear_point", p.ear_point),
-            ("ear_carriage", p.ear_carriage),
-            ("whiskers", p.whiskers),
-            // symbios-avatar #368: the coat's one axis.
-            ("coat intensity", p.coat.intensity),
-            // symbios-avatar #369: the fur's five, and #389's stiffness.
-            ("fur mane", p.fur.mane),
-            ("fur ruff", p.fur.ruff),
-            ("fur tail", p.fur.tail),
-            ("fur feathering", p.fur.feathering),
-            ("fur tufts", p.fur.tufts),
-            ("fur mane stiffness", p.fur.mane_stiffness),
-            // symbios-avatar #401: a part of each colour a coat can pick.
-            ("coat dark", p.coat.colours.dark.map_or(-1.0, |c| c[0])),
-            ("coat light", p.coat.colours.light.map_or(-1.0, |c| c[1])),
-            ("coat white", p.coat.colours.white.map_or(-1.0, |c| c[2])),
-            (
-                "coat leather",
-                p.coat.colours.leather.map_or(-1.0, |c| c[0]),
-            ),
-            ("coat horn", p.coat.colours.horn.map_or(-1.0, |c| c[1])),
-            ("coat mane", p.coat.colours.mane.map_or(-1.0, |c| c[2])),
-            ("coat tail", p.coat.colours.tail.map_or(-1.0, |c| c[0])),
-            // symbios-avatar #402: a number of each piece, and the antlers' own.
-            ("horn", ornament(p, OrnamentKind::Horn)),
-            ("paired horns", ornament(p, OrnamentKind::PairedHorns)),
-            ("upper fangs", ornament(p, OrnamentKind::UpperFangs)),
-            ("lower fangs", ornament(p, OrnamentKind::LowerFangs)),
-            ("tusks", ornament(p, OrnamentKind::Tusks)),
-            ("antlers", ornament(p, OrnamentKind::Antlers)),
-            ("antler fork", p.ornaments.antlers.map_or(-1.0, |a| a.fork)),
-        ]
-    }
-
-    /// A winged body's axes, for [`axes`]: its own list, as a beast's is, since
-    /// its surfaces put it past a dozen lines.
-    fn winged_axes_of(p: &WingedParams) -> Vec<(&'static str, f32)> {
-        // symbios-avatar #420: the size, the six axes and the blend; #422:
-        // the head's three.
-        let mut out = vec![
-            ("size", p.size),
-            ("wing_length", p.wing_length),
-            ("neck_length", p.neck_length),
-            ("leg_length", p.leg_length),
-            ("tail_length", p.tail_length),
-            ("head_size", p.head_size),
-            ("appeal", p.appeal),
-            ("beak_length", p.beak_length),
-            ("beak_hook", p.beak_hook),
-            ("facial_disc", p.facial_disc),
-            ("blend", p.blend),
-        ];
-        // symbios-avatar #423: every channel of the plumage's eight colours,
-        // its gloss, and a coat's one axis and a part of each colour it can
-        // pick, or a value none is while it stores none.
-        let plumage = &p.plumage;
-        for (names, colour) in [
-            (
-                ["plumage head r", "plumage head g", "plumage head b"],
-                plumage.head,
-            ),
-            (
-                ["plumage upper r", "plumage upper g", "plumage upper b"],
-                plumage.upper,
-            ),
-            (
-                ["plumage under r", "plumage under g", "plumage under b"],
-                plumage.under,
-            ),
-            (
-                ["plumage flight r", "plumage flight g", "plumage flight b"],
-                plumage.flight,
-            ),
-            (
-                ["plumage tail r", "plumage tail g", "plumage tail b"],
-                plumage.tail,
-            ),
-            (
-                ["plumage mark r", "plumage mark g", "plumage mark b"],
-                plumage.mark,
-            ),
-            (
-                ["plumage disc r", "plumage disc g", "plumage disc b"],
-                plumage.disc,
-            ),
-            (
-                ["plumage ruff r", "plumage ruff g", "plumage ruff b"],
-                plumage.ruff,
-            ),
-        ] {
-            out.extend(names.into_iter().zip(colour));
-        }
-        out.push(("plumage gloss", plumage.gloss));
-        let coat = p.coat;
-        let part = |pick: fn(&Coat) -> Option<[f32; 3]>, at: usize| {
-            coat.as_ref().and_then(pick).map_or(-1.0, |c| c[at])
-        };
-        out.extend([
-            ("coat intensity", coat.map_or(-1.0, |c| c.intensity)),
-            ("coat dark", part(|c| c.colours.dark, 0)),
-            ("coat light", part(|c| c.colours.light, 1)),
-            ("coat white", part(|c| c.colours.white, 2)),
-            ("coat leather", part(|c| c.colours.leather, 0)),
-            ("coat horn", part(|c| c.colours.horn, 1)),
-            ("coat mane", part(|c| c.colours.mane, 2)),
-            ("coat tail", part(|c| c.colours.tail, 0)),
-        ]);
-        out
-    }
-
-    /// A piece's length, or a value no length is if it is not worn.
-    fn ornament(p: &QuadrupedParams, kind: OrnamentKind) -> f32 {
-        p.ornaments.get(kind).map_or(-1.0, |piece| piece.length)
-    }
+    use symbios_avatar::LockSet;
 
     /// Every axis the panel writes, as a path and the value at it.
     ///
@@ -3508,10 +2653,8 @@ mod tests {
                 ("chest_spacing", p.chest_spacing),
                 ("chest_fullness", p.chest_fullness),
             ],
-            Archetype::Quadruped(p) => beast_axes(p),
-            Archetype::Winged(p) => winged_axes_of(p),
-            // Its own panel's test holds these: `animal::tests`.
-            Archetype::Animal(_) | Archetype::Unknown { .. } => Vec::new(),
+            // An animal's are held by its own panel's tests: `animal::tests`.
+            _ => Vec::new(),
         };
         out.extend([
             // The high tier (symbios-avatar #162). `age` is not here: it is a
@@ -3710,19 +2853,9 @@ mod tests {
     fn counts(record: &AvatarRecord) -> Vec<(&'static str, u32)> {
         // **One entry, and it used to be two.** `hair.locks` was the other, and
         // it went with the sculpted shell whose rim it cut into (symbios-avatar
-        // #202): a head of hair is five regions of cards now and nothing about
+        // #202): a head of hair is five regions of locks now and nothing about
         // it is a whole number a person sets.
-        let mut out = vec![("age", record.composites.age)];
-        // symbios-avatar #423: the seeds a winged body's marks are laid out
-        // from, thrown rather than slid.
-        if let Archetype::Winged(p) = &record.archetype {
-            out.push(("plumage marks", u32::from(p.plumage.marks)));
-            out.push((
-                "coat marks",
-                p.coat.map_or(u32::MAX, |c| u32::from(c.marks)),
-            ));
-        }
-        out
+        vec![("age", record.composites.age)]
     }
 
     /// The hair half of [`fiddled`], which is two thirds of the record's axes.
@@ -4174,7 +3307,6 @@ mod tests {
         labels(|ui| {
             skin_axes(ui, record);
             coat_axes(ui, record);
-            fur_axes(ui, record);
             eye_axes(ui, record);
             face_axes(ui, record);
             hair_axes(ui, record);
@@ -4221,1361 +3353,6 @@ mod tests {
             // A button's text is its label; a plain label's is its value.
             .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
             .collect()
-    }
-
-    #[test]
-    fn a_mane_s_stiffness_slider_rewrites_nothing_on_sight_and_moves_when_dragged() {
-        // symbios-avatar #389. An egui slider with a clamp and a step rewrites
-        // what it is shown, with no input, if the value is off its grid: every
-        // thousandth a record can hold is drawn idle and must come back as it
-        // went in. The default among them must also stay off the wire.
-        let mut record =
-            AvatarRecord::new("Beast", Archetype::Quadruped(QuadrupedParams::default()));
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 900.0));
-        let mut changed = false;
-        let run = |events: Vec<egui::Event>, record: &mut AvatarRecord, changed: &mut bool| {
-            headless_frame(
-                &ctx,
-                egui::RawInput {
-                    screen_rect: Some(screen),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    *changed = fur_axes(ui, record);
-                },
-            )
-        };
-        let bounds_of =
-            |output: egui::FullOutput, label: &str, role: Option<egui::accesskit::Role>| {
-                let update = output
-                    .platform_output
-                    .accesskit_update
-                    .expect("AccessKit is on");
-                update
-                    .nodes
-                    .iter()
-                    .find(|(_, node)| {
-                        node.label() == Some(label) && role.is_none_or(|role| node.role() == role)
-                    })
-                    .and_then(|(_, node)| node.bounds())
-                    .unwrap_or_else(|| panic!("fixture: no {label}"))
-            };
-        // Open the section, as a person does.
-        let header = bounds_of(run(Vec::new(), &mut record, &mut changed), "fur", None);
-        let at = centre(
-            f64::midpoint(header.x0, header.x1),
-            f64::midpoint(header.y0, header.y1),
-        );
-        run(
-            vec![egui::Event::PointerMoved(at), press(at, true)],
-            &mut record,
-            &mut changed,
-        );
-        run(vec![press(at, false)], &mut record, &mut changed);
-        for _ in 0..30 {
-            run(Vec::new(), &mut record, &mut changed);
-        }
-        let stiffness = |record: &AvatarRecord| {
-            let Archetype::Quadruped(params) = &record.archetype else {
-                panic!("a beast");
-            };
-            params.fur.mane_stiffness
-        };
-        let rail = bounds_of(
-            run(Vec::new(), &mut record, &mut changed),
-            "mane stiffness",
-            Some(egui::accesskit::Role::Slider),
-        );
-        for thousandth in 0..=1000u16 {
-            let Archetype::Quadruped(params) = &mut record.archetype else {
-                panic!("a beast");
-            };
-            params.fur.mane_stiffness = f32::from(thousandth) / 1000.0;
-            record.sanitize();
-            let before = stiffness(&record).to_bits();
-            run(Vec::new(), &mut record, &mut changed);
-            assert_eq!(
-                stiffness(&record).to_bits(),
-                before,
-                "{thousandth} thousandths rewritten on sight"
-            );
-            assert!(!changed, "{thousandth} thousandths reported as changed");
-        }
-        // And a person's drag does reach the record: at a quarter of its rail,
-        // well under where the sweep left it.
-        let at = centre(
-            rail.x0 + (rail.x1 - rail.x0) * 0.25,
-            f64::midpoint(rail.y0, rail.y1),
-        );
-        run(
-            vec![egui::Event::PointerMoved(at), press(at, true)],
-            &mut record,
-            &mut changed,
-        );
-        assert!(changed, "the drag reported no change");
-        assert!(
-            stiffness(&record) < 0.5,
-            "the drag left {}",
-            stiffness(&record)
-        );
-    }
-
-    /// What a frame of [`with_open_colours`] shows: each label and where.
-    type Nodes = Vec<(String, egui::accesskit::Rect)>;
-
-    /// One frame of [`with_open_colours`]: what it shows, and whether it changed.
-    type Frame<'a> = dyn FnMut(Vec<egui::Event>, &mut AvatarRecord) -> (Nodes, bool) + 'a;
-
-    /// The colours section of a beast's coat, opened, on `record`, with a runner of
-    /// frames handed to `go`.
-    fn with_open_colours(
-        record: &mut AvatarRecord,
-        mut go: impl FnMut(&mut Frame, &mut AvatarRecord),
-    ) {
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 1000.0));
-        let mut run = |events: Vec<egui::Event>, record: &mut AvatarRecord| {
-            let mut changed = false;
-            let output = headless_frame(
-                &ctx,
-                egui::RawInput {
-                    screen_rect: Some(screen),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    changed |= coat_axes(ui, record);
-                },
-            );
-            let update = output
-                .platform_output
-                .accesskit_update
-                .expect("AccessKit is on");
-            let nodes: Nodes = update
-                .nodes
-                .iter()
-                .filter_map(|(_, node)| {
-                    let text = node.label().or(node.value())?;
-                    Some((text.to_owned(), node.bounds()?))
-                })
-                .collect();
-            (nodes, changed)
-        };
-        for header in ["coat", "colours"] {
-            let (nodes, _) = run(Vec::new(), record);
-            let bounds = nodes
-                .iter()
-                .find(|(label, _)| label == header)
-                .unwrap_or_else(|| panic!("fixture: no {header}: {nodes:?}"))
-                .1;
-            let at = centre(
-                f64::midpoint(bounds.x0, bounds.x1),
-                f64::midpoint(bounds.y0, bounds.y1),
-            );
-            run(vec![egui::Event::PointerMoved(at), press(at, true)], record);
-            run(vec![press(at, false)], record);
-            for _ in 0..20 {
-                run(Vec::new(), record);
-            }
-        }
-        go(&mut run, record);
-    }
-
-    /// The coat's picked colours in `record`.
-    fn picked(record: &AvatarRecord) -> CoatColours {
-        let Archetype::Quadruped(params) = &record.archetype else {
-            panic!("a beast");
-        };
-        params.coat.colours
-    }
-
-    /// The head ornaments section, opened, on `record`, with a runner of frames handed
-    /// to `go` (symbios-avatar #402).
-    fn with_open_ornaments(
-        record: &mut AvatarRecord,
-        mut go: impl FnMut(&mut Frame, &mut AvatarRecord),
-    ) {
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 4000.0));
-        let mut run = |events: Vec<egui::Event>, record: &mut AvatarRecord| {
-            let mut changed = false;
-            let output = headless_frame(
-                &ctx,
-                egui::RawInput {
-                    screen_rect: Some(screen),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    let Archetype::Quadruped(params) = &mut record.archetype else {
-                        panic!("a beast");
-                    };
-                    changed |= ornaments(ui, params);
-                },
-            );
-            let update = output
-                .platform_output
-                .accesskit_update
-                .expect("AccessKit is on");
-            let nodes: Nodes = update
-                .nodes
-                .iter()
-                .filter_map(|(_, node)| {
-                    let text = node.label().or(node.value())?;
-                    Some((text.to_owned(), node.bounds()?))
-                })
-                .collect();
-            (nodes, changed)
-        };
-        let (nodes, _) = run(Vec::new(), record);
-        let bounds = nodes
-            .iter()
-            .find(|(label, _)| label == "head ornaments")
-            .unwrap_or_else(|| panic!("fixture: no header: {nodes:?}"))
-            .1;
-        let at = centre(
-            f64::midpoint(bounds.x0, bounds.x1),
-            f64::midpoint(bounds.y0, bounds.y1),
-        );
-        run(vec![egui::Event::PointerMoved(at), press(at, true)], record);
-        run(vec![press(at, false)], record);
-        for _ in 0..20 {
-            run(Vec::new(), record);
-        }
-        go(&mut run, record);
-    }
-
-    /// A beast wearing every kind, its numbers off anything a slider or a swatch would
-    /// land on by itself.
-    fn ornate() -> AvatarRecord {
-        let mut params = QuadrupedParams::default();
-        for kind in OrnamentKind::ALL {
-            params.ornaments.wear(kind, true);
-            let piece = params.ornaments.get_mut(kind).expect("worn");
-            piece.length = 1.377;
-            piece.curve = -0.123;
-            piece.twist = 0.777;
-            piece.flutes = 0.111;
-            piece.base = [0.123, 0.457, 0.789];
-            piece.tip = [0.001, 0.999, 0.333];
-        }
-        params.ornaments.antlers.as_mut().expect("worn").fork = 0.333;
-        AvatarRecord::new("Beast", Archetype::Quadruped(params))
-    }
-
-    #[test]
-    fn head_ornaments_write_nothing_merely_by_being_drawn() {
-        let mut bare = AvatarRecord::new("Beast", Archetype::Quadruped(QuadrupedParams::default()));
-        let mut worn = ornate();
-        for record in [&mut bare, &mut worn] {
-            let before = record.clone();
-            with_open_ornaments(record, |run, record| {
-                let (nodes, _) = run(Vec::new(), record);
-                assert!(
-                    nodes.iter().any(|(label, _)| label == "antlers"),
-                    "fixture: the section is not open: {nodes:?}"
-                );
-                for _ in 0..10 {
-                    let (_, changed) = run(Vec::new(), record);
-                    assert!(!changed, "reported as changed with no input");
-                }
-            });
-            assert_eq!(*record, before, "rewritten on sight");
-        }
-    }
-
-    #[test]
-    fn a_head_ornament_goes_on_and_comes_off_and_says_why_it_cannot_twist() {
-        let mut record =
-            AvatarRecord::new("Beast", Archetype::Quadruped(QuadrupedParams::default()));
-        let worn = |record: &AvatarRecord| {
-            let Archetype::Quadruped(params) = &record.archetype else {
-                panic!("a beast");
-            };
-            params.ornaments
-        };
-        with_open_ornaments(&mut record, |run, record| {
-            let tap = |label: &str, run: &mut Frame, record: &mut AvatarRecord| {
-                let (nodes, _) = run(Vec::new(), record);
-                let bounds = nodes
-                    .iter()
-                    .find(|(found, _)| found == label)
-                    .unwrap_or_else(|| panic!("no {label}: {nodes:?}"))
-                    .1;
-                let at = centre(
-                    f64::midpoint(bounds.x0, bounds.x1),
-                    f64::midpoint(bounds.y0, bounds.y1),
-                );
-                run(vec![egui::Event::PointerMoved(at), press(at, true)], record);
-                let (_, changed) = run(vec![press(at, false)], record);
-                for _ in 0..10 {
-                    run(Vec::new(), record);
-                }
-                changed
-            };
-            let why = "a smooth piece has nothing to twist: give it flutes";
-            let (nodes, _) = run(Vec::new(), record);
-            assert!(!nodes.iter().any(|(label, _)| label == why), "{nodes:?}");
-            assert!(tap("tusks", run, record), "putting one on reports a change");
-            assert_eq!(
-                worn(record).tusks,
-                Some(OrnamentKind::Tusks.preset()),
-                "and it is the engine's own"
-            );
-            let (nodes, _) = run(Vec::new(), record);
-            assert!(nodes.iter().any(|(label, _)| label == why), "{nodes:?}");
-            assert!(tap("single horn", run, record));
-            assert_eq!(
-                worn(record).horn,
-                Some(Ornament::UNICORN),
-                "a horn starts as a unicorn's"
-            );
-            assert!(tap("tusks", run, record), "taking one off reports a change");
-            assert!(tap("single horn", run, record));
-            assert!(worn(record).is_empty(), "{:?}", worn(record));
-        });
-    }
-
-    #[test]
-    fn a_coat_s_colours_write_nothing_merely_by_being_drawn() {
-        // symbios-avatar #401. Nothing picked stays nothing, whatever the picker
-        // opens on; a colour off the picker's byte grid stays where it was.
-        let mut untouched =
-            AvatarRecord::new("Beast", Archetype::Quadruped(QuadrupedParams::default()));
-        let mut chosen = QuadrupedParams::default();
-        chosen.coat.colours = CoatColours {
-            dark: Some([0.123, 0.457, 0.789]),
-            tail: Some([0.001, 0.999, 0.333]),
-            ..CoatColours::default()
-        };
-        let mut chosen = AvatarRecord::new("Beast", Archetype::Quadruped(chosen));
-        for record in [&mut untouched, &mut chosen] {
-            let before = record.clone();
-            with_open_colours(record, |run, record| {
-                let (nodes, _) = run(Vec::new(), record);
-                assert!(
-                    nodes.iter().any(|(label, _)| label == "nose and pads"),
-                    "fixture: the section is not open: {nodes:?}"
-                );
-                for _ in 0..10 {
-                    let (_, changed) = run(Vec::new(), record);
-                    assert!(!changed, "reported as changed with no input");
-                }
-            });
-            assert_eq!(*record, before, "rewritten on sight");
-        }
-    }
-
-    #[test]
-    fn a_coat_s_channel_takes_a_preset_and_goes_back_to_following_the_coat() {
-        let mut record =
-            AvatarRecord::new("Beast", Archetype::Quadruped(QuadrupedParams::default()));
-        with_open_colours(&mut record, |run, record| {
-            let (nodes, _) = run(Vec::new(), record);
-            let mut rows: Vec<u64> = nodes
-                .iter()
-                .filter(|(label, _)| label == "follows the coat")
-                .map(|(_, bounds)| bounds.y0.to_bits())
-                .collect();
-            rows.sort_unstable();
-            rows.dedup();
-            assert_eq!(
-                rows.len(),
-                CoatChannel::ALL.len(),
-                "every channel starts by saying so: {nodes:?}"
-            );
-            assert!(!nodes.iter().any(|(label, _)| label == "follow the coat"));
-            let tap =
-                |bounds: egui::accesskit::Rect, run: &mut Frame, record: &mut AvatarRecord| {
-                    let at = centre(
-                        f64::midpoint(bounds.x0, bounds.x1),
-                        f64::midpoint(bounds.y0, bounds.y1),
-                    );
-                    run(vec![egui::Event::PointerMoved(at), press(at, true)], record);
-                    let (_, changed) = run(vec![press(at, false)], record);
-                    changed
-                };
-            // The first swatch beside "mane": a swatch has no label of its own, so
-            // its place is read off the row's name.
-            let row = nodes
-                .iter()
-                .find(|(label, _)| label == "mane")
-                .expect("a mane's row")
-                .1;
-            let at = egui::accesskit::Rect {
-                x0: row.x1 + 4.0,
-                x1: row.x1 + 18.0,
-                y0: row.y0,
-                y1: row.y1,
-            };
-            assert!(tap(at, run, record), "the swatch reported no change");
-            let swatches = symbios_avatar::texture::coat_swatches(CoatChannel::Mane);
-            assert_eq!(picked(record).mane, Some(swatches[0].1));
-            assert_eq!(
-                CoatColours {
-                    mane: None,
-                    ..picked(record)
-                },
-                CoatColours::default(),
-                "and only its channel"
-            );
-            for _ in 0..3 {
-                run(Vec::new(), record);
-            }
-            let (nodes, _) = run(Vec::new(), record);
-            let back = nodes
-                .iter()
-                .find(|(label, _)| label == "follow the coat")
-                .expect("the way back is offered once there is somewhere to come back from")
-                .1;
-            assert!(tap(back, run, record), "the way back reported no change");
-            assert!(picked(record).is_empty(), "{:?}", picked(record));
-        });
-    }
-
-    #[test]
-    fn a_colour_with_nothing_to_show_on_says_why() {
-        // Hover text never fires on what is not there: it is painted.
-        let bare = QuadrupedParams::default();
-        let says = |params: QuadrupedParams, why: &str| {
-            let mut record = AvatarRecord::new("Beast", Archetype::Quadruped(params));
-            with_open_colours(&mut record, |run, record| {
-                let (nodes, _) = run(Vec::new(), record);
-                assert!(
-                    nodes.iter().any(|(label, _)| label == why),
-                    "{why}: {nodes:?}"
-                );
-            });
-        };
-        says(bare, "this beast grows no mane yet: see fur");
-        says(bare, "this coat has no white on it yet: give it some");
-        let mut maned = bare;
-        maned.fur.mane = 0.5;
-        let mut record = AvatarRecord::new("Beast", Archetype::Quadruped(maned));
-        with_open_colours(&mut record, |run, record| {
-            let (nodes, _) = run(Vec::new(), record);
-            assert!(
-                !nodes.iter().any(|(label, _)| label.contains("no mane")),
-                "{nodes:?}"
-            );
-        });
-    }
-
-    #[test]
-    fn a_quadruped_is_offered_no_face_hair_or_outfit() {
-        // symbios-avatar #365: nothing on a beast reads those axes, and a
-        // slider that moves nothing is worse than none. Its eyes are its own.
-        let mut beast =
-            AvatarRecord::new("Beast", Archetype::Quadruped(QuadrupedParams::default()));
-        let mut person = AvatarRecord::new("Person", Archetype::default());
-        let (beast, person) = (offered(&mut beast), offered(&mut person));
-        for section in ["face", "hair", "outfit"] {
-            assert!(
-                !beast.iter().any(|label| label == section),
-                "{section} was offered for a beast: {beast:?}"
-            );
-            assert!(
-                person.iter().any(|label| label == section),
-                "{section} was not offered for a person: {person:?}"
-            );
-        }
-        assert!(
-            beast.iter().any(|label| label == "eyes"),
-            "a beast's eyes were not offered: {beast:?}"
-        );
-        // A beast wears a coat and fur where a person wears a complexion
-        // (symbios-avatar #368, #369), each offered only where it is worn.
-        for (section, beastly) in [("coat", true), ("fur", true), ("skin", false)] {
-            assert_eq!(
-                beast.iter().any(|label| label == section),
-                beastly,
-                "{section} on a beast: {beast:?}"
-            );
-            assert_eq!(
-                person.iter().any(|label| label == section),
-                !beastly,
-                "{section} on a person: {person:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_quadruped_is_told_why_and_offered_no_lock_on_what_it_never_rolls() {
-        // symbios-avatar #365: a re-roll draws no hair and no outfit for a beast,
-        // so a lock on either would hold nothing; and the sections hidden further
-        // down are named where the body is chosen.
-        let mut beast =
-            AvatarRecord::new("Beast", Archetype::Quadruped(QuadrupedParams::default()));
-        let mut person = AvatarRecord::new("Person", Archetype::default());
-        let beast = labels(|ui| {
-            identity(ui, &mut beast);
-        });
-        let person = labels(|ui| {
-            identity(ui, &mut person);
-        });
-        for lock in ["hair", "outfit"] {
-            assert!(
-                !beast.iter().any(|label| label == lock),
-                "a beast was offered a {lock} lock: {beast:?}"
-            );
-            assert!(
-                person.iter().any(|label| label == lock),
-                "a person was not offered a {lock} lock: {person:?}"
-            );
-        }
-        // And a beast's fur is rolled under the hair lock, named for what it
-        // keeps there (symbios-avatar #369).
-        assert!(beast.iter().any(|label| label == "fur"), "{beast:?}");
-        assert!(!person.iter().any(|label| label == "fur"), "{person:?}");
-        let note = "This body has no face, hair or outfit yet: those are a person's. \
-                    Its fur has a section and a lock of its own.";
-        assert!(beast.iter().any(|label| label == note), "{beast:?}");
-        assert!(!person.iter().any(|label| label == note), "{person:?}");
-    }
-
-    /// Click the topmost button labelled `label` that `draw` shows, found
-    /// through AccessKit on a first frame, over the frames a click takes.
-    pub(super) fn click(mut draw: impl FnMut(&mut egui::Ui), label: &str) {
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 900.0));
-        let mut run = |events: Vec<egui::Event>| {
-            headless_frame(
-                &ctx,
-                egui::RawInput {
-                    screen_rect: Some(screen),
-                    events,
-                    ..Default::default()
-                },
-                &mut draw,
-            )
-        };
-        let update = run(Vec::new())
-            .platform_output
-            .accesskit_update
-            .expect("AccessKit is on");
-        let bounds = update
-            .nodes
-            .iter()
-            .filter(|(_, node)| node.label() == Some(label))
-            .filter_map(|(_, node)| node.bounds())
-            .min_by(|a, b| a.y0.total_cmp(&b.y0))
-            .unwrap_or_else(|| panic!("fixture: no button labelled {label}"));
-        let at = centre(
-            f64::midpoint(bounds.x0, bounds.x1),
-            f64::midpoint(bounds.y0, bounds.y1),
-        );
-        run(vec![egui::Event::PointerMoved(at), press(at, true)]);
-        run(vec![press(at, false)]);
-    }
-
-    #[test]
-    fn a_quadruped_s_family_pick_carries_its_character_to_the_new_family() {
-        // symbios-avatar #366 and #178: the geometry reads only the axes and
-        // the composites, so a pick that wrote the family alone would change
-        // nothing on screen. A leggy, heavy dog becomes a leggy, heavy cat -
-        // what `set_kind` and `CompositePriors::carry` say - and the blend is
-        // offered on a cross alone.
-        let dog = QuadrupedParams {
-            leg_length: 0.45,
-            ..QuadrupedParams::default()
-        };
-        let mut record = AvatarRecord::new("Beast", Archetype::Quadruped(dog));
-        record.composites.mass = 0.6;
-        let before = record.composites;
-        click(
-            |ui| {
-                body_axes(ui, &mut record);
-            },
-            "cat",
-        );
-        let mut expected = dog;
-        expected.set_kind(Family::Cat, None, 0.0);
-        assert_eq!(record.archetype, Archetype::Quadruped(expected));
-        let mut carried = before;
-        dog.composite_priors()
-            .carry(&expected.composite_priors(), &mut carried);
-        assert_eq!(record.composites, carried);
-        // And the contract rather than the call: as many spreads from the
-        // cat's centre as it was from the dog's.
-        let spreads = |mass: f32, kind: &QuadrupedParams| {
-            let (centre, spread) = kind.composite_priors().mass;
-            (mass - centre) / spread
-        };
-        assert!(
-            (spreads(record.composites.mass, &expected) - spreads(before.mass, &dog)).abs() < 0.01,
-            "a heavy dog is as heavy a cat: {} for {}",
-            record.composites.mass,
-            before.mass
-        );
-        let Archetype::Quadruped(cat) = record.archetype else {
-            unreachable!("asserted above");
-        };
-        assert!(
-            (cat.leg_length - dog.leg_length).abs() > 0.1,
-            "the body moved with the pick"
-        );
-
-        let mut plain = AvatarRecord::new("Plain", Archetype::Quadruped(cat));
-        let shown = labels(|ui| {
-            body_axes(ui, &mut plain);
-        });
-        assert!(!shown.iter().any(|label| label == "blend"), "{shown:?}");
-        let mut crossed = AvatarRecord::new(
-            "Crossed",
-            Archetype::Quadruped(QuadrupedParams {
-                hybrid: Some(Family::Horse),
-                blend: 0.5,
-                ..cat
-            }),
-        );
-        let shown = labels(|ui| {
-            body_axes(ui, &mut crossed);
-        });
-        assert!(shown.iter().any(|label| label == "blend"), "{shown:?}");
-    }
-
-    #[test]
-    fn a_dragged_blend_lands_where_a_jump_would() {
-        // The P1 critic's case: a dog crossed with a horse, dragged along its
-        // blend a few thousandths a frame. Re-kinded from each frame's body,
-        // the rounding summed over the drag - it landed centimetres from where
-        // a jump to the same blend lands; from the body the drag began on, the
-        // last frame IS the jump.
-        let cross = QuadrupedParams {
-            hybrid: Some(Family::Horse),
-            blend: 0.25,
-            ..QuadrupedParams::default()
-        };
-        let mut record = AvatarRecord::new("Cross", Archetype::Quadruped(cross));
-        record.composites.mass = 0.3;
-        record.composites.body_fat = 0.25;
-        record.sanitize();
-        let origin = record.clone();
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 900.0));
-        let run = |events: Vec<egui::Event>, record: &mut AvatarRecord| {
-            headless_frame(
-                &ctx,
-                egui::RawInput {
-                    screen_rect: Some(screen),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    body_axes(ui, record);
-                },
-            )
-        };
-        let update = run(Vec::new(), &mut record)
-            .platform_output
-            .accesskit_update
-            .expect("AccessKit is on");
-        let rail = update
-            .nodes
-            .iter()
-            .find(|(_, node)| {
-                node.role() == egui::accesskit::Role::Slider && node.label() == Some("blend")
-            })
-            .and_then(|(_, node)| node.bounds())
-            .expect("fixture: the blend slider is shown on a cross");
-        let at = |share: f64| {
-            centre(
-                rail.x0 + (rail.x1 - rail.x0) * share,
-                f64::midpoint(rail.y0, rail.y1),
-            )
-        };
-        let start = at(0.25);
-        run(
-            vec![egui::Event::PointerMoved(start), press(start, true)],
-            &mut record,
-        );
-        for step in 1..=200 {
-            let share = 0.25 + 0.5 * f64::from(step) / 200.0;
-            run(vec![egui::Event::PointerMoved(at(share))], &mut record);
-        }
-        run(vec![press(at(0.75), false)], &mut record);
-        run(Vec::new(), &mut record);
-
-        let Archetype::Quadruped(landed) = record.archetype else {
-            panic!("archetype changed");
-        };
-        assert!(
-            landed.blend > 0.6,
-            "fixture: the drag moved the blend to {}",
-            landed.blend
-        );
-        let Archetype::Quadruped(mut jumped) = origin.archetype else {
-            unreachable!("built as one");
-        };
-        let mut composites = origin.composites;
-        let before = jumped.composite_priors();
-        jumped.set_kind(Family::Dog, Some(Family::Horse), landed.blend);
-        before.carry(&jumped.composite_priors(), &mut composites);
-        assert_eq!(landed, jumped, "the drag drifted from the jump");
-        assert_eq!(record.composites, composites, "the composites drifted");
-        // And the drag did move the body: half a horse further is taller.
-        assert!(
-            landed.height - cross.height > 0.1,
-            "the body did not follow the drag: {} from {}",
-            landed.height,
-            cross.height
-        );
-    }
-
-    #[test]
-    fn a_quadruped_is_told_it_has_no_frame_axis_and_offered_none() {
-        // symbios-avatar #178: `femininity` is a person's axis and nothing on a
-        // beast reads it, so the slider would move nothing.
-        let mut beast =
-            AvatarRecord::new("Beast", Archetype::Quadruped(QuadrupedParams::default()));
-        let mut person = AvatarRecord::new("Person", Archetype::default());
-        let beast = labels(|ui| {
-            composite_axes(ui, &mut beast);
-        });
-        let person = labels(|ui| {
-            composite_axes(ui, &mut person);
-        });
-        let note = "This body has no frame axis: femininity is a person's.";
-        assert!(beast.iter().any(|label| label == note), "{beast:?}");
-        // And its frame lock is named for what it keeps there (#366).
-        let mut beast_record =
-            AvatarRecord::new("Beast", Archetype::Quadruped(QuadrupedParams::default()));
-        let mut person_record = AvatarRecord::new("Person", Archetype::default());
-        let beast_locks = labels(|ui| {
-            identity(ui, &mut beast_record);
-        });
-        let person_locks = labels(|ui| {
-            identity(ui, &mut person_record);
-        });
-        assert!(
-            beast_locks.iter().any(|label| label == "family"),
-            "{beast_locks:?}"
-        );
-        assert!(
-            !beast_locks.iter().any(|label| label == "frame"),
-            "{beast_locks:?}"
-        );
-        assert!(
-            person_locks.iter().any(|label| label == "frame"),
-            "{person_locks:?}"
-        );
-        assert!(!person.iter().any(|label| label == note), "{person:?}");
-        let offered = |shown: &[String]| {
-            shown
-                .iter()
-                .any(|label| label.contains("femininity") && label != note)
-        };
-        assert!(!offered(&beast), "{beast:?}");
-        assert!(offered(&person), "{person:?}");
-    }
-
-    #[test]
-    fn a_winged_body_is_the_third_choice_and_switched_to_as_a_beast_is() {
-        // symbios-avatar #420: three plans, each a choice in the body row, and
-        // a switch to the winged one gives its own default body, as a switch
-        // to a beast gives a beast's.
-        let mut record = AvatarRecord::new("Person", Archetype::default());
-        let shown = labels(|ui| {
-            identity(ui, &mut record);
-        });
-        for body in ["humanoid", "animal", "winged"] {
-            assert!(shown.iter().any(|label| label == body), "{shown:?}");
-        }
-        click(
-            |ui| {
-                identity(ui, &mut record);
-            },
-            "winged",
-        );
-        assert_eq!(record.archetype, Archetype::Winged(WingedParams::default()));
-        // And back to a beast the way it always went.
-        click(
-            |ui| {
-                identity(ui, &mut record);
-            },
-            "animal",
-        );
-        assert_eq!(record.archetype, Archetype::Animal(AnimalParams::default()));
-    }
-
-    #[test]
-    fn a_winged_body_is_offered_no_coat_fur_skin_face_hair_or_outfit() {
-        // symbios-avatar #420: it grows no fur a section sets, and its
-        // complexion paints nothing, so none of those is offered; its eyes are
-        // its own. Its surface, a plumage or a coat (#423), is set under body
-        // by its family, so no top-level coat section is offered either. Said
-        // where the body is chosen, and no lock is offered on what it never
-        // rolls.
-        let mut record = AvatarRecord::new("Bird", Archetype::Winged(WingedParams::default()));
-        let shown = offered(&mut record);
-        for section in ["coat", "fur", "skin", "face", "hair", "outfit"] {
-            assert!(
-                !shown.iter().any(|label| label == section),
-                "{section} was offered for a winged body: {shown:?}"
-            );
-        }
-        assert!(shown.iter().any(|label| label == "eyes"), "{shown:?}");
-        let identity_shown = labels(|ui| {
-            identity(ui, &mut record);
-        });
-        let note = "This body has no face, hair or outfit yet: those are a person's. \
-                    Its plumage or its coat is set under body, by its family.";
-        assert!(
-            identity_shown.iter().any(|label| label == note),
-            "{identity_shown:?}"
-        );
-        for lock in ["hair", "fur", "outfit", "frame"] {
-            assert!(
-                !identity_shown.iter().any(|label| label == lock),
-                "a winged body was offered a {lock} lock: {identity_shown:?}"
-            );
-        }
-        assert!(
-            identity_shown.iter().any(|label| label == "family"),
-            "{identity_shown:?}"
-        );
-    }
-
-    #[test]
-    fn a_winged_body_is_offered_its_families_and_its_seven_axes() {
-        // symbios-avatar #420: the three families, a cross with either other,
-        // the size and the six axes, and how it stands, which follows its
-        // leading family.
-        let mut record = AvatarRecord::new("Bird", Archetype::Winged(WingedParams::default()));
-        let shown = labels(|ui| {
-            body_axes(ui, &mut record);
-        });
-        for label in [
-            "bird",
-            "bat",
-            "glider",
-            "none",
-            "size",
-            "wing length",
-            "neck length",
-            "leg length",
-            "tail length",
-            "head size",
-            "appeal",
-            "It perches on its hind legs, as a bird does.",
-        ] {
-            assert!(
-                shown.iter().any(|shown| shown == label),
-                "{label}: {shown:?}"
-            );
-        }
-        assert!(!shown.iter().any(|label| label == "blend"), "{shown:?}");
-        // No beast's axis leaks onto it.
-        for beast in ["dog", "stance", "muzzle length", "feet", "height"] {
-            assert!(
-                !shown.iter().any(|label| label == beast),
-                "{beast}: {shown:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_winged_family_pick_carries_its_character_to_the_new_family() {
-        // symbios-avatar #420 on the shared picker: a long-winged, heavy bird
-        // becomes a long-winged, heavy bat - what `set_kind` and
-        // `CompositePriors::carry` say - and a cross is offered its blend.
-        let bird = WingedParams {
-            wing_length: 0.45,
-            tail_length: -0.3,
-            ..WingedParams::default()
-        };
-        let mut record = AvatarRecord::new("Bird", Archetype::Winged(bird));
-        record.composites.mass = 0.6;
-        let before = record.composites;
-        click(
-            |ui| {
-                body_axes(ui, &mut record);
-            },
-            "bat",
-        );
-        let mut expected = bird;
-        expected.set_kind(WingedFamily::Bat, None, 0.0);
-        assert_eq!(record.archetype, Archetype::Winged(expected));
-        let mut carried = before;
-        bird.composite_priors()
-            .carry(&expected.composite_priors(), &mut carried);
-        assert_eq!(record.composites, carried);
-        let shown = labels(|ui| {
-            body_axes(ui, &mut record);
-        });
-        assert!(
-            shown
-                .iter()
-                .any(|label| label == "It crawls on its wrists and its feet, as a bat does."),
-            "{shown:?}"
-        );
-
-        // A cross is offered its blend, and a body of one family none.
-        assert!(!shown.iter().any(|label| label == "blend"), "{shown:?}");
-        let mut crossed = AvatarRecord::new(
-            "Crossed",
-            Archetype::Winged(WingedParams {
-                hybrid: Some(WingedFamily::Bat),
-                blend: 0.5,
-                ..WingedParams::default()
-            }),
-        );
-        let shown = labels(|ui| {
-            body_axes(ui, &mut crossed);
-        });
-        assert!(shown.iter().any(|label| label == "blend"), "{shown:?}");
-        // At half the cross stands as its hybrid does (Lineage::leading).
-        assert!(
-            shown
-                .iter()
-                .any(|label| label == "It crawls on its wrists and its feet, as a bat does."),
-            "{shown:?}"
-        );
-    }
-
-    #[test]
-    fn a_winged_body_with_every_axis_set_survives_the_wire_exactly() {
-        // The quadruped's wire test for the third plan (symbios-avatar #420):
-        // a cross with every axis off its neutral, out and back exactly.
-        let mut winged = AvatarRecord::new(
-            "Winged",
-            Archetype::Winged(WingedParams {
-                size: 0.876_54,
-                wing_length: 0.456_78,
-                neck_length: -0.678_91,
-                leg_length: 0.234_56,
-                tail_length: -0.912_34,
-                head_size: 0.123_45,
-                appeal: 1.123_45,
-                beak_length: 0.567_89,
-                beak_hook: -0.345_67,
-                facial_disc: -0.789_12,
-                family: WingedFamily::Glider,
-                hybrid: Some(WingedFamily::Bird),
-                blend: 0.345_67,
-                // symbios-avatar #423: both surfaces off their defaults,
-                // every colour and the gloss off a thousandth, so the round
-                // trip proves the panel's grid for them too.
-                plumage: Plumage {
-                    head: [0.123_45, 0.234_56, 0.345_67],
-                    upper: [0.456_78, 0.567_89, 0.678_91],
-                    under: [0.789_12, 0.891_23, 0.912_34],
-                    flight: [0.012_34, 0.987_65, 0.876_54],
-                    tail: [0.765_43, 0.654_32, 0.543_21],
-                    mark: [0.432_19, 0.321_98, 0.219_87],
-                    disc: [0.198_76, 0.987_61, 0.876_12],
-                    ruff: [0.761_23, 0.612_34, 0.123_46],
-                    pattern: PlumagePattern::Barred,
-                    gloss: 0.654_32,
-                    marks: 54_321,
-                },
-                coat: Some(Coat {
-                    pigment: Pigment::Liver,
-                    dilute: true,
-                    pattern: Pattern::Brindle,
-                    intensity: -0.456_78,
-                    marks: 1_234,
-                    colours: CoatColours {
-                        dark: Some([0.111_11, 0.222_22, 0.333_33]),
-                        leather: Some([0.444_44, 0.555_55, 0.666_66]),
-                        tail: Some([0.777_77, 0.888_88, 0.999_99]),
-                        ..CoatColours::default()
-                    },
-                    ..Coat::default()
-                }),
-            }),
-        );
-        winged.sanitize();
-        let mut editor = RecordEditor::new(winged);
-        editor.touched();
-        let json = to_json(&editor.record);
-        let mut back: AvatarRecord = serde_json::from_str(&json).expect("its own JSON parses");
-        back.sanitize();
-        assert_eq!(axes(&editor.record).len(), axes(&back).len());
-        for ((name, before), (_, after)) in counts(&editor.record).iter().zip(counts(&back)) {
-            assert_eq!(
-                *before, after,
-                "{name} went out as {before} and came back as {after}"
-            );
-        }
-        for ((name, before), (_, after)) in axes(&editor.record).iter().zip(axes(&back)) {
-            assert_eq!(
-                before.to_bits(),
-                after.to_bits(),
-                "{name} went out as {before} and came back as {after}"
-            );
-            let thousandths = before * 1000.0;
-            assert!(
-                (thousandths - thousandths.round()).abs() < 1e-3,
-                "{name} shows {before}, which is not a thousandth"
-            );
-        }
-        assert_eq!(
-            editor.record, back,
-            "the record did not survive its own JSON"
-        );
-    }
-
-    /// `frames` frames of a record's body section with every header and popup
-    /// open (`set_everything_is_visible`, so a section added later cannot hide
-    /// from a guard), and no input: the labels of the last frame, and whether
-    /// any frame said it changed something.
-    fn drawn_open(record: &mut AvatarRecord, frames: usize) -> (Vec<String>, bool) {
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 4000.0));
-        let mut changed = false;
-        let mut shown = Vec::new();
-        for _ in 0..frames {
-            let output = headless_frame(
-                &ctx,
-                egui::RawInput {
-                    screen_rect: Some(screen),
-                    ..Default::default()
-                },
-                |ui| {
-                    changed |= body_axes(ui, record);
-                },
-            );
-            let update = output
-                .platform_output
-                .accesskit_update
-                .expect("AccessKit is on");
-            shown = update
-                .nodes
-                .iter()
-                .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
-                .collect();
-        }
-        (shown, changed)
-    }
-
-    /// A bird whose every surface number sits on a thousandth and off the
-    /// colour picker's byte grid, with no disc for its disc and ruff to show
-    /// on, carrying a coat a bird never wears.
-    fn plumed() -> AvatarRecord {
-        let mut record = AvatarRecord::new(
-            "Bird",
-            Archetype::Winged(WingedParams {
-                facial_disc: -1.0,
-                plumage: Plumage {
-                    head: [0.123, 0.457, 0.789],
-                    upper: [0.001, 0.999, 0.333],
-                    under: [0.777, 0.111, 0.555],
-                    flight: [0.321, 0.654, 0.987],
-                    tail: [0.013, 0.502, 0.998],
-                    mark: [0.249, 0.751, 0.499],
-                    disc: [0.611, 0.389, 0.177],
-                    ruff: [0.903, 0.097, 0.441],
-                    pattern: PlumagePattern::Streaked,
-                    gloss: 0.457,
-                    marks: 777,
-                },
-                coat: Some(Coat {
-                    intensity: 0.333,
-                    ..Coat::default()
-                }),
-                ..WingedParams::default()
-            }),
-        );
-        record.sanitize();
-        record
-    }
-
-    #[test]
-    fn a_winged_body_s_surfaces_write_nothing_merely_by_being_drawn() {
-        // symbios-avatar #423. Every colour is a free sRGB picker, which holds
-        // bytes where the record holds thousandths, and egui's colour button
-        // writes its own round trip back each frame; the gloss is a slider
-        // with a step, which rewrites a value off it. Drawn idle with every
-        // header and popup open, nothing moves and nothing says it changed:
-        // an absent coat stays absent, a stored one stays as it was.
-        let bat = |coat: Option<Coat>| {
-            AvatarRecord::new(
-                "Bat",
-                Archetype::Winged(WingedParams {
-                    family: WingedFamily::Bat,
-                    coat,
-                    ..WingedParams::default()
-                }),
-            )
-        };
-        let mut glider = WingedParams::default();
-        glider.set_kind(WingedFamily::Glider, None, 0.0);
-        glider.coat = Some(Coat {
-            pigment: Pigment::Red,
-            intensity: -0.457,
-            marks: 4_321,
-            colours: CoatColours {
-                dark: Some([0.123, 0.457, 0.789]),
-                tail: Some([0.001, 0.999, 0.333]),
-                ..CoatColours::default()
-            },
-            ..Coat::default()
-        });
-        let mut glider = AvatarRecord::new("Glider", Archetype::Winged(glider));
-        glider.sanitize();
-        let mut default_bird =
-            AvatarRecord::new("Bird", Archetype::Winged(WingedParams::default()));
-        let mut plumed = plumed();
-        let mut bare_bat = bat(None);
-        let bird_says =
-            "a bird's coat paints only its bare toes and talons: its feathers are its plumage";
-        let beast_says =
-            "plumage is a bird's: a bat's and a glider's fur and membrane are its coat";
-        for (record, shows, hides) in [
-            (
-                &mut default_bird,
-                &["plumage", "gloss", "back and coverts", "ruff", bird_says][..],
-                &["coat", "bare skin", beast_says][..],
-            ),
-            (
-                &mut plumed,
-                &[
-                    "plumage",
-                    "this head has no disc to show it: see facial disc",
-                    "this head has no ruff to show it: see facial disc",
-                    "marks 777",
-                    bird_says,
-                ][..],
-                &["coat", "a plain plumage draws no marks: give it a pattern"][..],
-            ),
-            (
-                &mut bare_bat,
-                &[
-                    "coat",
-                    "bare skin",
-                    "claws",
-                    "wears its family's own coat until one is picked",
-                    beast_says,
-                ][..],
-                &["plumage", "gloss", "back to its family's own", bird_says][..],
-            ),
-            (
-                &mut glider,
-                &["coat", "back to its family's own", "marks 4321", beast_says][..],
-                &["plumage", "wears its family's own coat until one is picked"][..],
-            ),
-        ] {
-            let before = record.clone();
-            let (shown, changed) = drawn_open(record, 10);
-            for label in shows {
-                assert!(
-                    shown.iter().any(|shown| shown == label),
-                    "{}: {label} is not shown: {shown:?}",
-                    record.name
-                );
-            }
-            for label in hides {
-                assert!(
-                    !shown.iter().any(|shown| shown == label),
-                    "{}: {label} is shown: {shown:?}",
-                    record.name
-                );
-            }
-            assert!(
-                !changed,
-                "{}: reported as changed with no input",
-                record.name
-            );
-            assert_eq!(*record, before, "{}: rewritten on sight", record.name);
-        }
-    }
-
-    /// The body section on `record`, the headers named in `open` clicked open in
-    /// turn, with a runner of frames handed to `go` (symbios-avatar #423).
-    fn with_open_body(
-        record: &mut AvatarRecord,
-        open: &[&str],
-        mut go: impl FnMut(&mut Frame, &mut AvatarRecord),
-    ) {
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 4000.0));
-        let mut run = |events: Vec<egui::Event>, record: &mut AvatarRecord| {
-            let mut changed = false;
-            let output = headless_frame(
-                &ctx,
-                egui::RawInput {
-                    screen_rect: Some(screen),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    changed |= body_axes(ui, record);
-                },
-            );
-            let update = output
-                .platform_output
-                .accesskit_update
-                .expect("AccessKit is on");
-            let nodes: Nodes = update
-                .nodes
-                .iter()
-                .filter_map(|(_, node)| {
-                    let text = node.label().or(node.value())?;
-                    Some((text.to_owned(), node.bounds()?))
-                })
-                .collect();
-            (nodes, changed)
-        };
-        for &header in open {
-            tap_label(header, &mut run, record);
-        }
-        go(&mut run, record);
-    }
-
-    /// Click the topmost node labelled `label` over the frames a click takes,
-    /// and let the frames after it settle; whether the click's frame said it
-    /// changed something.
-    fn tap_label(label: &str, run: &mut Frame, record: &mut AvatarRecord) -> bool {
-        let (nodes, _) = run(Vec::new(), record);
-        let bounds = nodes
-            .iter()
-            .filter(|(found, _)| found == label)
-            .map(|(_, bounds)| *bounds)
-            .min_by(|a, b| a.y0.total_cmp(&b.y0))
-            .unwrap_or_else(|| panic!("no {label}: {nodes:?}"));
-        let at = centre(
-            f64::midpoint(bounds.x0, bounds.x1),
-            f64::midpoint(bounds.y0, bounds.y1),
-        );
-        run(vec![egui::Event::PointerMoved(at), press(at, true)], record);
-        let (_, changed) = run(vec![press(at, false)], record);
-        for _ in 0..10 {
-            run(Vec::new(), record);
-        }
-        changed
-    }
-
-    /// The winged params of `record`.
-    fn winged_of(record: &AvatarRecord) -> WingedParams {
-        let Archetype::Winged(params) = &record.archetype else {
-            panic!("a winged body");
-        };
-        *params
-    }
-
-    #[test]
-    fn a_plumage_preset_sets_the_plumage_it_names_and_the_head_s_is_matched() {
-        // symbios-avatar #423: each kind's button wears the engine's preset
-        // whole, and "match the head" the one the head reads as - a parrot's
-        // for a parrot's beak, which the panel names.
-        let mut record = AvatarRecord::new(
-            "Bird",
-            Archetype::Winged(WingedParams {
-                beak_length: 0.3,
-                beak_hook: 1.0,
-                facial_disc: -1.0,
-                ..WingedParams::default()
-            }),
-        );
-        with_open_body(&mut record, &["plumage"], |run, record| {
-            let (nodes, _) = run(Vec::new(), record);
-            assert!(
-                nodes
-                    .iter()
-                    .any(|(label, _)| label == "its head reads as a parrot's"),
-                "{nodes:?}"
-            );
-            for (name, preset) in [
-                ("crow", Plumage::CROW),
-                ("songbird", Plumage::SONGBIRD),
-                ("parrot", Plumage::PARROT),
-                ("owl", Plumage::OWL),
-            ] {
-                // The owl's is the default, so the last pick comes back to it
-                // from the parrot's.
-                assert!(tap_label(name, run, record), "{name} reported no change");
-                assert_eq!(winged_of(record).plumage, preset, "{name}");
-                assert!(
-                    !tap_label(name, run, record),
-                    "{name} again changes nothing"
-                );
-            }
-            assert!(tap_label("match the head", run, record));
-            let bird = winged_of(record);
-            assert_eq!(bird.plumage, bird.plumage_for_head());
-            assert_eq!(bird.plumage, Plumage::PARROT);
-            // Nothing but the plumage moved, and the coat stays absent.
-            assert_eq!(
-                bird,
-                WingedParams {
-                    beak_length: 0.3,
-                    beak_hook: 1.0,
-                    facial_disc: -1.0,
-                    plumage: Plumage::PARROT,
-                    ..WingedParams::default()
-                }
-            );
-        });
-    }
-
-    #[test]
-    fn a_bat_s_coat_is_stored_on_its_first_edit_and_goes_back_to_its_family_s() {
-        // symbios-avatar #423: absent reads as the family's own and the
-        // section shows that, writing nothing; the first edit stores the coat
-        // it was made on, and the way back stores none again.
-        let mut record = AvatarRecord::new(
-            "Bat",
-            Archetype::Winged(WingedParams {
-                family: WingedFamily::Bat,
-                ..WingedParams::default()
-            }),
-        );
-        with_open_body(&mut record, &["coat"], |run, record| {
-            assert_eq!(winged_of(record).coat, None, "opening it stored nothing");
-            assert!(tap_label("throw again", run, record));
-            let family = WingedFamily::Bat.default_coat();
-            assert_eq!(
-                winged_of(record).coat,
-                Some(Coat {
-                    marks: next_marks(family.marks),
-                    ..family
-                }),
-                "the family's own, its marks thrown"
-            );
-            assert!(tap_label("back to its family's own", run, record));
-            assert_eq!(winged_of(record).coat, None);
-        });
-    }
-
-    #[test]
-    fn the_budget_readout_reads_each_plan_s_own_ceiling() {
-        // A winged body is built under its own ceiling, the engine's, and a
-        // person and a beast under the targets the engine's budget sweeps hold
-        // them to (docs/budget.md): since the engine's milestone #16 a beast's
-        // is its own (#63). None of them is the 30,000 the readout printed
-        // before.
-        assert_eq!(
-            triangle_ceiling(&Archetype::Winged(WingedParams::default())),
-            symbios_avatar::wing::MAX_TRIANGLES
-        );
-        assert_eq!(symbios_avatar::wing::MAX_TRIANGLES, 27_200);
-        assert_eq!(triangle_ceiling(&Archetype::default()), 26_700);
-        assert_eq!(
-            triangle_ceiling(&Archetype::Quadruped(QuadrupedParams::default())),
-            29_800
-        );
-        let mut animal = AnimalParams::default();
-        assert_eq!(triangle_ceiling(&Archetype::Animal(animal.clone())), 23_000);
-        animal.heads = 3;
-        assert_eq!(triangle_ceiling(&Archetype::Animal(animal)), 55_000);
-        assert_eq!(
-            triangle_ceiling(&Archetype::Unknown {
-                type_name: String::from("app.example.future"),
-                fields: serde_json::Map::new(),
-            }),
-            26_700
-        );
     }
 
     #[test]

@@ -156,7 +156,7 @@ pub struct Drive {
     pub pattern: Option<Pattern>,
     /// The walk's ablation switches.
     pub walk: WalkFlags,
-    /// A winged body in the air and what it is doing there, or [`None`] on
+    /// A body in the air and what it is doing there, or [`None`] on
     /// the ground (engine #424): the mode its owner flies it in, the air past
     /// it, its beat's phase if the owner keeps that clock, and the time to
     /// what it lands on. See the engine's `Inputs::flight`.
@@ -165,8 +165,10 @@ pub struct Drive {
     /// is followed by whatever mode the owner flies next, and a landing hands
     /// back to the ground by the owner writing [`None`] once
     /// [`Driver::flight`](symbios_avatar::anim::Driver::flight) says it has
-    /// come down. Read only on a body with wings: a person or a beast handed
-    /// one moves exactly as without it.
+    /// come down. Read only on a body that flies
+    /// ([`Rig::flier`](symbios_avatar::Rig::flier)): on its fore limbs as a bird
+    /// or a bat, on four legs with wings on its back, or winding through the air
+    /// without any. A person or a dog handed one moves exactly as without it.
     pub flight: Option<Flight>,
     /// How fast the body is turning, in radians a second, positive toward its
     /// own left.
@@ -659,7 +661,7 @@ mod tests {
             flight: Some(Flight::new(FlightMode::Flap)),
             ..Drive::default()
         };
-        let bird = Archetype::Winged(symbios_avatar::WingedParams::default());
+        let bird = animal("raven");
         let mut flier = app();
         let [body] = spawn_small(&mut flier, &bird, 7, vec![flying()])[..] else {
             unreachable!("one drive, one body");
@@ -744,7 +746,12 @@ mod tests {
     }
 
     fn beast() -> Archetype {
-        Archetype::Quadruped(symbios_avatar::QuadrupedParams::default())
+        animal("retriever")
+    }
+
+    fn animal(name: &str) -> Archetype {
+        let species = symbios_avatar::animal::species::named(name).expect("a species");
+        Archetype::Animal(symbios_avatar::AnimalParams::of(species))
     }
 
     /// A pose as bits, so two poses compare equal only when every float in
@@ -896,8 +903,9 @@ mod tests {
     /// 15 mm of the height the same foot stands over the level floor, which
     /// is its pad joint's own two centimetres off the sole, laid along the
     /// slope's normal rather than up. The level one's feet against the same
-    /// slope are a span of 127 mm apart, the fore feet in the hill and the
-    /// hind ones over it, so the bound is an eighth of the defect.
+    /// slope are a span of 94 mm apart, the rise of the slope between the paws
+    /// of a retriever, the fore feet in the hill and the hind ones over it, so
+    /// the bound is a sixth of the defect.
     ///
     /// **Walking**, no foot of the sloped one is ever in the hill, and on
     /// every frame the lowest is on it, where the level one's lowest is up to
@@ -954,7 +962,7 @@ mod tests {
                 }
                 let span = off.iter().copied().fold(f32::MIN, f32::max) - lowest(&off);
                 assert!(
-                    span > 0.1,
+                    span > 0.09,
                     "the level floor's feet should be the slope's rise apart"
                 );
             }

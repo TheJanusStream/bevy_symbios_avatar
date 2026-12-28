@@ -151,8 +151,8 @@ struct Subject {
     /// Which of them are states, which its driver plays at its own pace: a
     /// beast's sit and lying down (#53), a winged body's rests (#424).
     states: Vec<&'static str>,
-    /// Whether it has wings, and so a flight row it can use.
-    wings: bool,
+    /// Whether it flies, and so has a flight row it can use.
+    flies: bool,
 }
 
 #[cfg(feature = "editor")]
@@ -168,7 +168,7 @@ impl Subject {
                 .copied()
                 .filter(|name| state(rig, name))
                 .collect(),
-            wings: rig.wings.is_some(),
+            flies: rig.flier().is_some(),
         }
     }
 
@@ -179,7 +179,7 @@ impl Subject {
             legs: Stands::Person,
             roster: gesture::ROSTER,
             states: Vec::new(),
-            wings: false,
+            flies: false,
         }
     }
 }
@@ -349,7 +349,7 @@ const HOST_RANGE: std::ops::RangeInclusive<f32> = 0.25..=40.0;
 /// **Painted, not hovered**: egui fires no hover text over a disabled
 /// widget, so a reason given only on hover is never seen.
 #[cfg(feature = "editor")]
-const NO_WINGS: &str = "no wings: only a bird, a bat or a glider flies";
+const NO_WINGS: &str = "it does not fly: only what has wings, or an eastern dragon, does";
 
 /// What the gesture row says beside its picks while the body flies, which
 /// are disabled: painted, as [`NO_WINGS`] is.
@@ -387,7 +387,7 @@ pub enum Beat {
     },
 }
 
-/// How the window flies a winged body (engine #424): everything a host
+/// How the window flies a body that can (engine #424): everything a host
 /// hands the driver as [`Flight`], kept across landings so the next takeoff
 /// flies as the last one did.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -399,7 +399,7 @@ pub struct Flying {
     /// ([`Flown::lifted`]), and a landing hands the body back to the ground -
     /// [`None`] - once the driver reports it settled ([`Flown::settled`]):
     /// down, absorbed, folded and, carrying itself, at the ground. A flight
-    /// on a body with no wings is let go.
+    /// on a body that does not fly is let go.
     pub mode: Option<FlightMode>,
     /// The air speed past the body, in metres a second, or [`None`] for the
     /// walk's speed, which is the same thing in still air.
@@ -419,9 +419,9 @@ pub struct Flying {
     /// its takeoff and brought down by its landing - or a host, under whose
     /// attitude it flies in place.
     ///
-    /// **The flight's alone**: the driver is handed it only while a winged
-    /// body flies, and [`Animator::carriage`] on every other frame, so a
-    /// walk's footholds, a leap and every person and beast never read it.
+    /// **The flight's alone**: the driver is handed it only while a body
+    /// flies, and [`Animator::carriage`] on every other frame, so a walk's
+    /// footholds, a leap and whoever cannot fly never read it.
     /// [`Carriage::Own`] by default, as the window's is.
     pub carriage: Carriage,
 }
@@ -812,7 +812,7 @@ pub struct Animator {
     /// What the drivers have been told of [`Self::gesture`], and what they
     /// are doing with it. Bypass-written: it is a readout.
     told: Told,
-    /// What the first winged body's driver posed its flight doing on the
+    /// What the first flying body's driver posed its flight doing on the
     /// last frame (`Driver::flight`). Bypass-written: it is a readout.
     flown: Option<Flown>,
     /// How much longer to drive after a flight ends, in seconds: the frame
@@ -993,7 +993,7 @@ impl Animator {
     }
 
     /// What the driver posed the flight doing on the last frame, or [`None`]
-    /// when no winged body was flying: the mode in effect - a glider asked to
+    /// when no body was flying: the mode in effect - a glider asked to
     /// flap glides, and anything but a landing flares near what it lands on -
     /// the beat's clock and rate, how far the wings were drawn open, the
     /// flare's depth and the seconds in that mode.
@@ -1316,7 +1316,7 @@ pub fn steer(
     if any_body && (!gesturable || after.ended || getting_up) && animator.gesture.is_some() {
         animator.gesture = None;
     }
-    hand_on(&mut animator, any_body && !after.winged, after.flown, delta);
+    hand_on(&mut animator, any_body && !after.flies, after.flown, delta);
     if any_body {
         after.tell(animator.bypass_change_detection(), delta);
     } else {
@@ -1331,7 +1331,7 @@ pub fn steer(
     animator.bypass_change_detection().strained = strained;
 }
 
-/// Hands the window's flight on after a frame whose first winged body's
+/// Hands the window's flight on after a frame whose first flying body's
 /// driver posed it as `flown`, `delta` seconds after the last (engine #424).
 ///
 /// **As a host does**: a takeoff flaps [`TAKEOFF_BEATS`] after its feet leave
@@ -1393,9 +1393,9 @@ struct After {
     finished: bool,
     /// How far through the pick a driver is, `0..1`.
     readout: Option<f32>,
-    /// Whether any body has wings (engine #424).
-    winged: bool,
-    /// What the first winged body's driver posed its flight doing.
+    /// Whether any body flies (engine #424).
+    flies: bool,
+    /// What the first flying body's driver posed its flight doing.
     flown: Option<Flown>,
 }
 
@@ -1411,7 +1411,7 @@ impl After {
     ) {
         let now = driver.gesture();
         self.playing |= now.is_some();
-        self.winged |= rig.wings.is_some();
+        self.flies |= rig.flier().is_some();
         self.flown = self.flown.or_else(|| driver.flight(rig));
         if gesturing.scrubbing {
             self.scrubbed = gesturing.own.as_ref().map(|(_, through)| *through);
@@ -1677,10 +1677,11 @@ fn plan_gesture<'a>(
 }
 
 /// Whether the window flies `rig` this frame (engine #424): a flight is
-/// asked, the body has wings to fly it with, and no swim or leap is shown,
-/// which outrank it.
+/// asked, the body is one that flies ([`Rig::flier`]: on its fore limbs, on
+/// wings beside its four legs, or winding without any), and no swim or leap is
+/// shown, which outrank it.
 fn aloft(animator: &Animator, rig: &Rig) -> bool {
-    animator.flying.mode.is_some() && rig.wings.is_some() && showing(animator).is_none()
+    animator.flying.mode.is_some() && rig.flier().is_some() && showing(animator).is_none()
 }
 
 /// Whether the window is moving a body this frame as the engine counts it
@@ -1848,6 +1849,10 @@ fn drive_body(
             // A target at head height, applied after the gait, because
             // looking somewhere is a turn added to whatever the spine is
             // already doing.
+            //
+            // **Ahead of the head, not of the root, and as far off as the body
+            // is high**: a dragon's head is two metres out from between its feet,
+            // and a point two metres from there was inside its skull.
             let angle = if animator.tracking {
                 scanned_angle(animator.elapsed, animator.gaze_speed, animator.gaze_limit)
             } else {
@@ -1856,8 +1861,9 @@ fn drive_body(
             let head = rig
                 .in_zone(Zone::Head)
                 .first()
-                .map_or(1.5, |&joint| rig.joints[joint].position.y);
-            let target = Vec3::new(angle.sin() * 2.0, head, angle.cos() * 2.0);
+                .map_or(Vec3::Y * 1.5, |&joint| rig.joints[joint].position);
+            let off = rig.extent().max(2.0);
+            let target = head + Vec3::new(angle.sin(), 0.0, angle.cos()) * off;
             gaze::look_at(
                 rig,
                 pose,
@@ -1882,7 +1888,7 @@ fn drive_body(
     // The synthetic chassis in `examples/viewer.rs` is what asks for the
     // other answer, and it is the one flag that changes this.
     driver.set_config(DriverConfig {
-        // The flight's own carriage while a winged body flies, and the
+        // The flight's own carriage while a body flies, and the
         // window's on every other frame: nothing but a flight reads it.
         carriage: if aloft(animator, rig) {
             animator.flying.carriage
@@ -1948,8 +1954,8 @@ fn drive_body(
             // shown as bare legs.
             gaze: (animator.posture && animator.turn != 0.0).then(GazeConfig::default),
         },
-        // A winged body in the air (engine #424), outranked by a swim and a
-        // leap shown above and ignored on a body with no wings, both by the
+        // A body in the air (engine #424), outranked by a swim and a leap
+        // shown above and ignored on a body that does not fly, both by the
         // engine: the window hands it on from takeoff to flap and from a
         // landing to the ground (`next_mode`).
         flight: animator.flying.flight(),
@@ -2011,16 +2017,18 @@ fn ease_expression(showing: Expression, target: Expression, delta: f32, blend: f
     if settled { target } else { eased }
 }
 
-/// The jaw's pivot: the parent of the marker chain's tip.
+/// The jaw's pivot: the parent of the marker chain's tip, on a head.
 ///
-/// The same identification `rig::skin::bind` uses — the two markers are the
-/// only joints in a rig that carry the flag — so the joint the animator turns
-/// is by construction the joint the mandible region is bound to. A quadruped
-/// has no markers and gets `None`, which leaves its pose untouched.
+/// The same identification `rig::skin::bind` uses, so the joint the animator
+/// turns is by construction the joint the mandible region is bound to. **On a
+/// head**, because an animal's shoulder blade and shoulder are a run of markers
+/// too, and the root of a bird's tail, and neither is a jaw to talk with. An
+/// animal has none and gets `None`, which leaves its pose untouched.
 fn jaw_pivot(rig: &Rig) -> Option<usize> {
+    let facial = |joint: usize| rig.joints[joint].marker && rig.joints[joint].zone == Zone::Head;
     (0..rig.len()).find_map(|tip| {
         let pivot = rig.joints[tip].parent?;
-        (rig.joints[tip].marker && rig.joints[pivot].marker).then_some(pivot)
+        (facial(tip) && facial(pivot)).then_some(pivot)
     })
 }
 
@@ -2279,7 +2287,7 @@ pub fn animator_panel(
         .show(ctx, |ui| {
             locomotion_section(ui, &clips, &mut animator, &subject);
             ui.separator();
-            flight_section(ui, &mut animator, subject.wings);
+            flight_section(ui, &mut animator, subject.flies);
             ui.separator();
             ground_section(ui, &mut animator);
             ui.separator();
@@ -2452,7 +2460,7 @@ fn gesture_row(
     // **A body in the air plays no rest and no emote** (engine #424), so the
     // row is disabled while one flies, the reason painted beside it as the
     // flight row's is: a pick there would light for a frame and be let go.
-    let flying = subject.wings && animator.flying.mode.is_some() && showing(animator).is_none();
+    let flying = subject.flies && animator.flying.mode.is_some() && showing(animator).is_none();
     if flying {
         ui.small(IN_THE_AIR);
     }
@@ -2540,21 +2548,21 @@ fn click_gesture(animator: &mut Animator, name: &str) {
     animator.gesture = (!lit).then(|| (name.to_string(), 0.0));
 }
 
-/// A winged body in the air (engine #424): the mode it flies in, the air past
+/// A body in the air (engine #424): the mode it flies in, the air past
 /// it, where its beat comes from, the time to what it lands on and what
 /// carries it - and what the driver posed it doing.
 ///
-/// **Drawn for every body, and usable on a winged one**: a person's or a
-/// beast's row is disabled with the reason painted beside it, because egui
+/// **Drawn for every body, and usable on one that flies**: a person's or a
+/// dog's row is disabled with the reason painted beside it, because egui
 /// fires no hover text over a disabled widget.
 #[cfg(feature = "editor")]
-fn flight_section(ui: &mut bevy_egui::egui::Ui, animator: &mut Animator, wings: bool) {
+fn flight_section(ui: &mut bevy_egui::egui::Ui, animator: &mut Animator, flies: bool) {
     use bevy_egui::egui;
     ui.label(egui::RichText::new("flight").strong());
-    if !wings {
+    if !flies {
         ui.small(NO_WINGS);
     }
-    ui.add_enabled_ui(wings, |ui| flight_controls(ui, animator));
+    ui.add_enabled_ui(flies, |ui| flight_controls(ui, animator));
 }
 
 /// The flight row's controls, and the driver's report under them.
@@ -2617,8 +2625,8 @@ fn flight_controls(ui: &mut bevy_egui::egui::Ui, animator: &mut Animator) {
     // **The flight's carriage, and nothing else's**: a body that carries
     // itself hovers, risen by its takeoff and brought down by its landing;
     // one a host carries flies in place under the attitude the host writes.
-    // The driver is handed it only while a winged body flies, so the walk,
-    // a leap and every person and beast keep the window's own.
+    // The driver is handed it only while a body flies, so the walk, a leap
+    // and whoever cannot fly keep the window's own.
     ui.horizontal(|ui| {
         let carriage = &mut animator.flying.carriage;
         ui.selectable_value(carriage, Carriage::Own, "carries itself")
@@ -2949,10 +2957,16 @@ mod tests {
         app_of(Archetype::default())
     }
 
-    /// The same around one beast, the default dog (#53).
+    /// The same around one beast, a dog (#53).
     fn beast_app() -> App {
-        app_of(Archetype::Quadruped(
-            symbios_avatar::QuadrupedParams::default(),
+        app_of(dog())
+    }
+
+    /// A plain animal of the species called `name`.
+    fn animal(name: &str) -> Archetype {
+        let species = symbios_avatar::animal::species::named(name);
+        Archetype::Animal(symbios_avatar::AnimalParams::of(
+            species.expect("a species of this name"),
         ))
     }
 
@@ -2995,6 +3009,53 @@ mod tests {
             .resource_mut::<Time>()
             .advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
         app.update();
+    }
+
+    /// Told to look a little to its left, whoever stands does: also the animal whose
+    /// head is two metres and more before its feet, which turned it as far round as
+    /// it goes, to a point behind its own nose.
+    #[test]
+    fn a_long_animal_looks_where_a_short_one_does() {
+        for name in ["retriever", "dragon", "eastern dragon", "giraffe"] {
+            for size in [0.0, 1.0] {
+                let mut app = winged_app(name, size);
+                {
+                    let mut animator = app.world_mut().resource_mut::<Animator>();
+                    (animator.tracking, animator.gaze_angle) = (false, 0.3);
+                    animator.idle = false;
+                }
+                let rig = rig_of(&mut app);
+                let head = rig.in_zone(Zone::Head)[0];
+                for _ in 0..frames(1.0) {
+                    tick(&mut app);
+                }
+                let looks = posed(&mut app).forward(&rig).rotations[head] * Vec3::Z;
+                let aside = looks.x.atan2(looks.z);
+                assert!(
+                    (0.15..0.45).contains(&aside),
+                    "a {name} at {size} looks {aside} rad aside"
+                );
+            }
+        }
+    }
+
+    /// An animal does not talk, and the window that has a person talk turns no
+    /// joint of it: not a shoulder or a tail, which are marked as a jaw is.
+    #[test]
+    fn talking_leaves_an_animal_as_it_stands() {
+        use symbios_avatar::animal::species;
+        for name in ["wolf", "raven", "elephant", "eastern dragon"] {
+            let own = species::named(name).expect("a species");
+            let rig = rig_built(Archetype::Animal(symbios_avatar::AnimalParams::of(own)));
+            assert_eq!(jaw_pivot(&rig), None, "{name}");
+            let mut pose = Pose::rest(&rig);
+            for turn in &mut pose.rotations {
+                *turn = Quat::from_rotation_z(0.2);
+            }
+            let before = pose.rotations.clone();
+            pose_face(&rig, &mut pose, 0.35, Expression::NEUTRAL, None);
+            assert_eq!(pose.rotations, before, "{name}");
+        }
     }
 
     #[test]
@@ -3860,11 +3921,14 @@ mod tests {
         .rig
     }
 
-    /// A winged body of `family`, at its own anchor (symbios-avatar #420).
+    /// One that flies with wings of `family`: a raven, a fruit bat or a sugar
+    /// glider.
     fn winged(family: symbios_avatar::WingedFamily) -> Archetype {
-        Archetype::Winged(symbios_avatar::WingedParams {
-            family,
-            ..Default::default()
+        use symbios_avatar::WingedFamily;
+        animal(match family {
+            WingedFamily::Bird => "raven",
+            WingedFamily::Bat => "fruit bat",
+            WingedFamily::Glider => "sugar glider",
         })
     }
 
@@ -3919,9 +3983,7 @@ mod tests {
         // A person and a beast are played what the engine gives them, and
         // offered their own rosters, as before.
         let person = rig_built(Archetype::default());
-        let beast = rig_built(Archetype::Quadruped(
-            symbios_avatar::QuadrupedParams::default(),
-        ));
+        let beast = rig_built(dog());
         assert_eq!(gesture::roster(&person), gesture::ROSTER);
         assert_eq!(gesture::roster(&beast), emote::ROSTER);
         assert!(!rests(&person) && rests(&beast));
@@ -3955,12 +4017,7 @@ mod tests {
             assert_eq!(Stands::of(&rig_built(winged(family))), Stands::FourLegged);
         }
         assert_eq!(Stands::of(&rig_built(Archetype::default())), Stands::Person);
-        assert_eq!(
-            Stands::of(&rig_built(Archetype::Quadruped(
-                symbios_avatar::QuadrupedParams::default()
-            ))),
-            Stands::FourLegged
-        );
+        assert_eq!(Stands::of(&rig_built(dog())), Stands::FourLegged);
 
         let mut animator = Animator {
             walking: true,
@@ -3984,7 +4041,8 @@ mod tests {
     #[test]
     fn a_winged_body_s_picker_lists_its_own_roster() {
         // #424: the picker offers a bird its perch, roost, preen, wing
-        // stretch, shake and head tilt, a bat and a glider theirs - each name
+        // stretch, shake, head tilt, peck, call, display and standing on one
+        // leg, a bat and a glider theirs - each name
         // `gesture::roster` gives it, and none of a person's or a beast's -
         // and says which are rests. A person and a beast are offered what
         // they always were.
@@ -3997,7 +4055,7 @@ mod tests {
             let rig = rig_built(winged(family));
             let subject = Subject::of(&rig);
             assert_eq!(subject.roster, gesture::roster(&rig));
-            assert!(subject.wings);
+            assert!(subject.flies);
             let shown = offered(&mut animator, &subject);
             for name in subject.roster {
                 assert!(
@@ -4014,7 +4072,7 @@ mod tests {
                 }
             }
             let rests: &[&str] = match family {
-                WingedFamily::Bird => &["Perch", "Roost"],
+                WingedFamily::Bird => &["Perch", "Roost", "One Leg"],
                 WingedFamily::Bat => &["Rest"],
                 WingedFamily::Glider => &["Curl"],
             };
@@ -4026,20 +4084,22 @@ mod tests {
             [
                 "Perch",
                 "Roost",
+                "One Leg",
                 emote::GET_UP,
                 "Preen",
                 "Wing Stretch",
                 "Shake",
-                "Head Tilt"
+                "Head Tilt",
+                "Peck",
+                "Call",
+                "Display",
             ]
         );
         let person = Subject::of(&rig_built(Archetype::default()));
-        assert_eq!((person.roster, person.wings), (gesture::ROSTER, false));
+        assert_eq!((person.roster, person.flies), (gesture::ROSTER, false));
         assert_eq!(person.roster, Subject::nobody().roster);
-        let beast = Subject::of(&rig_built(Archetype::Quadruped(
-            symbios_avatar::QuadrupedParams::default(),
-        )));
-        assert_eq!((beast.roster, beast.wings), (emote::ROSTER, false));
+        let beast = Subject::of(&rig_built(dog()));
+        assert_eq!((beast.roster, beast.flies), (emote::ROSTER, false));
         assert_eq!(beast.states, ["Sit", "Lie Down"]);
         let shown = offered(&mut animator, &beast);
         assert!(shown.iter().any(|label| label == "Wag"), "{shown:?}");
@@ -4434,10 +4494,8 @@ mod tests {
         }
         pick(&mut app, Some("Sit"));
         tick(&mut app);
-        app.world_mut().spawn(SpawnAvatar::from(AvatarRecord::new(
-            "Late",
-            Archetype::Quadruped(symbios_avatar::QuadrupedParams::default()),
-        )));
+        app.world_mut()
+            .spawn(SpawnAvatar::from(AvatarRecord::new("Late", dog())));
         tick(&mut app);
         tick(&mut app);
         assert_eq!(
@@ -4469,9 +4527,10 @@ mod tests {
         );
     }
 
-    /// The default dog's archetype.
+    /// The beast these tests stand up: a retriever, as large as the dog their bounds
+    /// were measured on.
     fn dog() -> Archetype {
-        Archetype::Quadruped(symbios_avatar::QuadrupedParams::default())
+        animal("retriever")
     }
 
     /// Despawns every body and asks for `record` in their place, as the
@@ -4503,13 +4562,7 @@ mod tests {
         // from its first frame, so a sitting body can be tuned as it sits.
         let mut rerolled = AvatarRecord::new("Driven", dog());
         rerolled.reroll(11);
-        let horse = AvatarRecord::new(
-            "Driven",
-            Archetype::Quadruped(symbios_avatar::QuadrupedParams {
-                family: symbios_avatar::Family::Horse,
-                ..symbios_avatar::QuadrupedParams::default()
-            }),
-        );
+        let horse = AvatarRecord::new("Driven", animal("horse"));
         for (what, record) in [
             ("rebuilt", AvatarRecord::new("Driven", dog())),
             ("rerolled", rerolled),
@@ -4598,6 +4651,22 @@ mod tests {
         // nearly standing, the blend carried the hips down to the full sit
         // and the beast rose from there. It rises from where the slider has
         // it, as a beast stopped part way down comes back up the way it went.
+        //
+        // From the full sit a dog gathers itself first and its hips sink two
+        // centimetres, held or not: that much is the engine's, and measured on
+        // one nobody held.
+        let gathers = {
+            let (mut app, rig, _) = sat(1.0);
+            let sitting = hips(&mut app, &rig);
+            pick(&mut app, None);
+            let mut lowest = sitting;
+            for _ in 0..frames(1.0) {
+                tick(&mut app);
+                lowest = lowest.min(hips(&mut app, &rig));
+            }
+            sitting - lowest
+        };
+        assert!(gathers < 0.03, "its own way up sinks {gathers:.3} m");
         for (route, at) in [(None, 0.3), (Some(emote::GET_UP), 0.3), (None, 1.0)] {
             let (mut app, rig, standing) = sat(1.0);
             {
@@ -4627,7 +4696,7 @@ mod tests {
                 last = now;
             }
             assert!(
-                lowest > posed_at - 5.0e-3,
+                lowest > posed_at - 5.0e-3 - if at < 1.0 { 0.0 } else { gathers },
                 "{route:?} at {at}: from {posed_at:.3} the hips went down to {lowest:.3} \
                  before rising"
             );
@@ -5075,18 +5144,16 @@ mod tests {
         );
     }
 
-    /// An app around one winged body of `family` at `size`, built small.
-    fn winged_app(family: symbios_avatar::WingedFamily, size: f32) -> App {
+    /// An app around one body of the species called `name`, with its size slider
+    /// at `size`, built small.
+    fn winged_app(name: &str, size: f32) -> App {
+        let mut archetype = animal(name);
+        if let Archetype::Animal(params) = &mut archetype {
+            params.traits.size = size;
+        }
         let mut app = bare_app();
         app.world_mut().spawn(crate::spawn::SpawnAvatar {
-            record: AvatarRecord::new(
-                "Flier",
-                Archetype::Winged(symbios_avatar::WingedParams {
-                    family,
-                    size,
-                    ..Default::default()
-                }),
-            ),
+            record: AvatarRecord::new("Flier", archetype),
             config: symbios_avatar::AvatarConfig {
                 atlas: 64,
                 ..symbios_avatar::AvatarConfig::default()
@@ -5108,6 +5175,22 @@ mod tests {
         (turned, a.translation.distance(b.translation))
     }
 
+    /// Puts a beast's ears back to rest in every one of `poses`: they turn to what
+    /// it hears as fast as a lid shuts, in the air or not, and are no part of a
+    /// landing.
+    fn hold_the_ears(rig: &Rig, poses: &mut [Pose]) {
+        let ear = |joint: &usize| {
+            let own = &rig.joints[*joint];
+            own.zone == Zone::Head && own.role == symbios_avatar::Role::Helper
+        };
+        let ears = (0..rig.len()).filter(|_| rig.wings.is_none()).filter(ear);
+        for joint in ears {
+            for pose in &mut *poses {
+                pose.rotations[joint] = Quat::IDENTITY;
+            }
+        }
+    }
+
     #[test]
     fn a_takeoff_and_a_landing_are_handed_on_by_the_engine_s_report() {
         // #424, the engine's "Handing on": a takeoff flaps two beats after
@@ -5121,12 +5204,27 @@ mod tests {
         // 0.9 rad a frame, a size-2.4 bird's absorb carries its root 4 cm -
         // and is the engine's; the bound is held from the last frame it
         // poses.)
-        use symbios_avatar::WingedFamily;
-        for family in [WingedFamily::Bird, WingedFamily::Bat, WingedFamily::Glider] {
-            for size in [0.1, symbios_avatar::WingedParams::default().size, 2.4] {
+        let fliers = [
+            // The smallest bird, the one most tests stand up, the longest legs
+            // and the largest wings.
+            "songbird",
+            "raven",
+            "crane",
+            "thunderbird",
+            "mouse-eared bat",
+            "fruit bat",
+            "sugar glider",
+            // On four legs, with wings on the back and with none.
+            "griffin",
+            "pegasus",
+            "dragon",
+            "eastern dragon",
+        ];
+        for name in fliers {
+            for size in [-1.0, 0.0, 1.0] {
                 for carriage in [Carriage::Chassis, Carriage::Own] {
-                    let case = format!("{family:?} at {size} under {carriage:?}");
-                    let mut app = winged_app(family, size);
+                    let case = format!("a {name} at {size} under {carriage:?}");
+                    let mut app = winged_app(name, size);
                     // No blink: a lid shuts through half a radian a frame,
                     // and this measures the body.
                     app.world_mut().resource_mut::<Animator>().blinking = false;
@@ -5192,6 +5290,7 @@ mod tests {
                     // Through the hand-back and the blend out of the landing
                     // after it.
                     let blend = frames(Animator::default().blend) + 3;
+                    hold_the_ears(&rig, &mut poses);
                     let (turned, moved) = poses[back..=back + blend]
                         .windows(2)
                         .map(|pair| jump(&pair[0], &pair[1]))
@@ -5245,32 +5344,29 @@ mod tests {
     fn the_host_beat_is_ranged_from_the_body_s_own_rate() {
         // #424: half to twice the body's own rate, which is what the engine's
         // clock runs between to catch a host's - so any rate on the slider
-        // is caught, a songbird's nineteen a second and a size-2.4 bird's one.
-        use symbios_avatar::WingedFamily;
+        // is caught, a small songbird's nine a second and the one and a half of
+        // a thunderbird as large as an animal gets.
         let unflown = Animator::default();
         assert_eq!(host_range(&unflown), HOST_RANGE);
         let mut rates = Vec::new();
-        for size in [0.1, 2.4] {
-            let mut app = winged_app(WingedFamily::Bird, size);
+        for (name, size) in [("songbird", -1.0), ("thunderbird", 1.0)] {
+            let mut app = winged_app(name, size);
             app.world_mut().resource_mut::<Animator>().flying.mode = Some(FlightMode::Flap);
             for _ in 0..5 {
                 tick(&mut app);
             }
             let mut animator = std::mem::take(&mut *app.world_mut().resource_mut::<Animator>());
             let own = animator.flown().expect("a flapping bird reports").rate;
-            assert_eq!(host_range(&animator), own * 0.5..=own * 2.0, "size {size}");
-            assert!(
-                HOST_RANGE.contains(&own),
-                "size {size}: {own} beats a second"
-            );
+            assert_eq!(host_range(&animator), own * 0.5..=own * 2.0, "{name}");
+            assert!(HOST_RANGE.contains(&own), "{name}: {own} beats a second");
             click(|ui| beat_controls(ui, &mut animator), "host beat");
             assert!(
                 matches!(animator.flying.beat, Beat::Host { rate, .. } if rate.to_bits() == own.to_bits()),
-                "size {size}: the host's beat did not start at the body's own"
+                "{name}: the host's beat did not start at the body's own"
             );
             rates.push(own);
         }
-        assert!(rates[0] > 8.0 && rates[1] < 1.5, "{rates:?}");
+        assert!(rates[0] > 8.0 && rates[1] < 1.6, "{rates:?}");
     }
 
     #[cfg(feature = "editor")]
