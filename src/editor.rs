@@ -107,12 +107,14 @@ use symbios_avatar::plan::{
 };
 use symbios_avatar::texture::{coat_colour, coat_swatches};
 use symbios_avatar::{
-    Archetype, Avatar, AvatarConfig, AvatarRecord, BodyPlan, Category, Coat, CoatChannel, Feet,
-    GENERATOR_VERSION, HumanoidParams, Limb, Nose, Ornament, OrnamentKind, Ornaments, Pupil,
-    QuadrupedParams, Rig, WingedFamily, WingedParams, Zone,
+    AnimalParams, Archetype, Avatar, AvatarConfig, AvatarRecord, BodyPlan, Category, Coat,
+    CoatChannel, Feet, GENERATOR_VERSION, HumanoidParams, Limb, Nose, Ornament, OrnamentKind,
+    Ornaments, Pupil, QuadrupedParams, Rig, WingedFamily, WingedParams, Zone,
 };
 
 use crate::spawn::{AvatarBody, spawn_avatar};
+
+mod animal;
 
 /// Atlas side used while an axis is moving.
 ///
@@ -682,6 +684,13 @@ pub fn identity(ui: &mut egui::Ui, record: &mut AvatarRecord) -> (bool, bool) {
             record.archetype = Archetype::Winged(WingedParams::default());
             changed = true;
         }
+        // The families of species that take the beasts' place one by one
+        // (symbios-avatar milestone #30), the dogs first.
+        let animal = matches!(record.archetype, Archetype::Animal(_));
+        if ui.selectable_label(animal, "animal").clicked() && !animal {
+            record.archetype = Archetype::Animal(AnimalParams::default());
+            changed = true;
+        }
     });
     // Said where the body is chosen, because the sections it hides are
     // further down and their absence is otherwise a puzzle (#365) - naming
@@ -711,6 +720,7 @@ pub fn identity(ui: &mut egui::Ui, record: &mut AvatarRecord) -> (bool, bool) {
         let fur = match record.archetype {
             Archetype::Quadruped(_) => " Its fur has a section and a lock of its own.",
             Archetype::Winged(_) => " Its plumage or its coat is set under body, by its family.",
+            Archetype::Animal(_) => " Its coat has a section of its own.",
             Archetype::Humanoid(_) | Archetype::Unknown { .. } => "",
         };
         ui.small(format!(
@@ -787,7 +797,10 @@ fn lock_row(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
     // A beast rolls its fur under the hair lock (symbios-avatar #369). A
     // winged body rolls no hair: its plumage or its coat is its colouring's
     // (symbios-avatar #423).
-    let furred = matches!(record.archetype, Archetype::Quadruped(_));
+    let furred = matches!(
+        record.archetype,
+        Archetype::Quadruped(_) | Archetype::Animal(_)
+    );
     let mut noted = false;
     ui.horizontal_wrapped(|ui| {
         ui.label("locked");
@@ -882,6 +895,10 @@ fn lock_name(category: Category, frame: bool, furred: bool) -> &'static str {
 pub fn composite_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
     use symbios_avatar::plan::{AGE_RANGE, BODY_FAT_RANGE};
 
+    // An animal of the families reads none of them: its own sliders say it.
+    if matches!(record.archetype, Archetype::Animal(_)) {
+        return false;
+    }
     let mut changed = false;
     egui::CollapsingHeader::new("composites")
         .default_open(true)
@@ -1028,6 +1045,7 @@ pub fn body_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
             }
             Archetype::Quadruped(params) => changed |= quadruped_axes(ui, params, composites),
             Archetype::Winged(params) => changed |= winged_axes(ui, params, composites),
+            Archetype::Animal(params) => changed |= animal::body(ui, params),
             // An archetype this build does not know about is kept verbatim
             // rather than edited into something else — a panel that offered
             // sliders for it would write a body over one it cannot read.
@@ -1591,7 +1609,7 @@ fn swatch(tone: symbios_avatar::Vec3) -> egui::Color32 {
 pub fn skin_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
     if matches!(
         record.archetype,
-        Archetype::Quadruped(_) | Archetype::Winged(_)
+        Archetype::Quadruped(_) | Archetype::Winged(_) | Archetype::Animal(_)
     ) {
         return false;
     }
@@ -1660,8 +1678,10 @@ pub fn skin_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
 /// (symbios-avatar #401): each one a row of the engine's presets, a free picker
 /// and a way back to following the coat.
 pub fn coat_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
-    let Archetype::Quadruped(params) = &mut record.archetype else {
-        return false;
+    let params = match &mut record.archetype {
+        Archetype::Quadruped(params) => params,
+        Archetype::Animal(params) => return animal::coat(ui, params),
+        _ => return false,
     };
     let (nose, feet, mane) = (params.nose, params.feet, params.fur.mane);
     let mut changed = false;
@@ -1880,8 +1900,12 @@ fn next_marks(marks: u16) -> u16 {
     marks.wrapping_mul(0x9e35).wrapping_add(0x79b9)
 }
 
-/// How the eyes are shaped and set.
+/// How the eyes are shaped and set. An animal of the families has a slider for
+/// its eyes among its own and their colour in its coat.
 pub fn eye_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
+    if matches!(record.archetype, Archetype::Animal(_)) {
+        return false;
+    }
     let mut changed = false;
     egui::CollapsingHeader::new("eyes").show(ui, |ui| {
         changed |= explored(ui, "size", &mut record.eyes.size, 0.5, (0.0, 1.0));
@@ -2958,6 +2982,7 @@ pub fn derived(ui: &mut egui::Ui, record: &AvatarRecord) {
             Archetype::Humanoid(params) => (params.height, "stature"),
             Archetype::Quadruped(params) => (params.height, "stature"),
             Archetype::Winged(params) => (params.size, "length"),
+            Archetype::Animal(params) => (params.animal().tall, "withers"),
             Archetype::Unknown { .. } => {
                 ui.small("nothing to derive from a body this build cannot read");
                 return;
@@ -3179,6 +3204,14 @@ pub const TRIANGLE_TARGET: usize = 26_700;
 /// holds beasts where they stand instead.
 pub const BEAST_TRIANGLE_TARGET: usize = 29_800;
 
+/// What an animal of a species with one head and one tail may draw: what the
+/// engine's own budget test holds it to.
+pub const ANIMAL_TRIANGLE_TARGET: usize = 17_000;
+
+/// What an animal with five heads and nine tails may draw, the most a record
+/// can ask for: see [`ANIMAL_TRIANGLE_TARGET`].
+pub const MANY_HEADED_TRIANGLE_TARGET: usize = 55_000;
+
 /// The triangle ceiling the body a record describes is built under: a winged
 /// body's own (`symbios_avatar::wing::MAX_TRIANGLES`, symbios-avatar #421 and
 /// #423), which its cards are fitted to; [`BEAST_TRIANGLE_TARGET`] for a
@@ -3189,6 +3222,14 @@ pub fn triangle_ceiling(archetype: &Archetype) -> usize {
     match archetype {
         Archetype::Winged(_) => symbios_avatar::wing::MAX_TRIANGLES,
         Archetype::Quadruped(_) => BEAST_TRIANGLE_TARGET,
+        Archetype::Animal(params) => {
+            let animal = params.animal();
+            if animal.heads > 1 || animal.tails > 1 {
+                MANY_HEADED_TRIANGLE_TARGET
+            } else {
+                ANIMAL_TRIANGLE_TARGET
+            }
+        }
         Archetype::Humanoid(_) | Archetype::Unknown { .. } => TRIANGLE_TARGET,
     }
 }
@@ -3444,7 +3485,8 @@ mod tests {
             ],
             Archetype::Quadruped(p) => beast_axes(p),
             Archetype::Winged(p) => winged_axes_of(p),
-            Archetype::Unknown { .. } => Vec::new(),
+            // Its own panel's test holds these: `animal::tests`.
+            Archetype::Animal(_) | Archetype::Unknown { .. } => Vec::new(),
         };
         out.extend([
             // The high tier (symbios-avatar #162). `age` is not here: it is a
@@ -4103,7 +4145,7 @@ mod tests {
 
     /// The labels one frame of the record's sections shows, read through
     /// AccessKit - what a person using the panel is offered.
-    fn offered(record: &mut AvatarRecord) -> Vec<String> {
+    pub(super) fn offered(record: &mut AvatarRecord) -> Vec<String> {
         labels(|ui| {
             skin_axes(ui, record);
             coat_axes(ui, record);
@@ -4121,7 +4163,7 @@ mod tests {
     /// egui 0.36 debug-asserts that a dropped `TexturesDelta` was handed to a
     /// renderer - the font atlas rides the first frame's - and a headless test
     /// has no renderer to hand it to, so it says it means to drop it.
-    fn headless_frame(
+    pub(super) fn headless_frame(
         ctx: &egui::Context,
         input: egui::RawInput,
         draw: impl FnMut(&mut egui::Ui),
@@ -4132,7 +4174,7 @@ mod tests {
     }
 
     /// The text one frame of `draw` shows, read through AccessKit.
-    fn labels(draw: impl FnMut(&mut egui::Ui)) -> Vec<String> {
+    pub(super) fn labels(draw: impl FnMut(&mut egui::Ui)) -> Vec<String> {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
@@ -4673,7 +4715,7 @@ mod tests {
 
     /// Click the topmost button labelled `label` that `draw` shows, found
     /// through AccessKit on a first frame, over the frames a click takes.
-    fn click(mut draw: impl FnMut(&mut egui::Ui), label: &str) {
+    pub(super) fn click(mut draw: impl FnMut(&mut egui::Ui), label: &str) {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 900.0));
@@ -5606,6 +5648,10 @@ mod tests {
             triangle_ceiling(&Archetype::Quadruped(QuadrupedParams::default())),
             29_800
         );
+        let mut animal = AnimalParams::default();
+        assert_eq!(triangle_ceiling(&Archetype::Animal(animal.clone())), 17_000);
+        animal.heads = 3;
+        assert_eq!(triangle_ceiling(&Archetype::Animal(animal)), 55_000);
         assert_eq!(
             triangle_ceiling(&Archetype::Unknown {
                 type_name: String::from("app.example.future"),
@@ -5697,11 +5743,11 @@ mod tests {
         clippy::cast_possible_truncation,
         reason = "a point on an 800 x 600 test screen fits an f32 exactly enough to click"
     )]
-    fn centre(x: f64, y: f64) -> egui::Pos2 {
+    pub(super) fn centre(x: f64, y: f64) -> egui::Pos2 {
         egui::pos2(x as f32, y as f32)
     }
 
-    fn press(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    pub(super) fn press(pos: egui::Pos2, pressed: bool) -> egui::Event {
         egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,

@@ -1,6 +1,6 @@
 [package]
 name = "bevy_symbios_avatar"
-version = "0.30.1"
+version = "0.31.0"
 edition = "2024"
 authors = ["Janus"]
 description = "Bevy integration for parametric avatars on atproto."
@@ -158,7 +158,11 @@ bevy = { version = "0.20", default-features = false, features = [
 # figure, cut clothes, grown hair, free cloth and extras. Breaking for a 0.x
 # crate: the record grew garments with a name each and a list of extras, `Rig`
 # grew `drapes`, and the types that carved a face are gone.
-symbios-avatar = "0.27"
+#
+# **0.28 for the animals made anew**: `Archetype::Animal` beside the old
+# four-legged body, `Avatar::fur` with the hairs' lengths, and the sheet that
+# goes with them. Breaking for a 0.x crate, so this crate's version moves too.
+symbios-avatar = "0.28"
 
 # The first dependency beyond bevy and the engine, and it is deliberate rather
 # than accidental. Judging a body off-line is a slow loop — change a constant,

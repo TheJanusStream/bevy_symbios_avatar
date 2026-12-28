@@ -33,6 +33,9 @@
 //! [`VisibilityRange`] each so the camera's distance picks which one draws: see
 //! [`HairLod`]. A body built without a far tier draws its hair at every distance,
 //! exactly as before.
+//!
+//! **An animal with a pelt stands in its painted skin**, and what comes near a
+//! camera is dressed in layers of standing fur besides: see [`crate::fur`].
 
 use bevy::asset::uuid_handle;
 use bevy::camera::visibility::VisibilityRange;
@@ -44,7 +47,7 @@ use symbios_avatar::{Avatar, AvatarConfig, AvatarRecord, MeshKind, Pose, Stirrin
 use crate::convert::{
     atlas_image, cloth_images, glow_image, mesh_of, normal_image, orm_image, strand_mask_image,
 };
-use crate::skin_material;
+use crate::{fur, skin_material};
 
 /// A request to build and draw a body.
 ///
@@ -271,6 +274,7 @@ pub fn build_requested_avatars(
 /// `materials` here, as it always was.
 #[expect(
     clippy::too_many_arguments,
+    clippy::too_many_lines,
     reason = "four asset stores and a body; splitting them would only hide them"
 )]
 pub fn spawn_avatar(
@@ -305,10 +309,18 @@ pub fn spawn_avatar(
             .collect::<Vec<_>>(),
     ));
 
+    // An animal's painted hair is as fine as the sheet's texels, and it alone
+    // comes with the sheet in smaller sizes too, which go up as a cloth's do.
+    let [albedo, normal, orm] = if avatar.pelt.is_some() {
+        cloth_images(&avatar.skin)
+    } else {
+        let map = &avatar.skin;
+        [atlas_image(map), normal_image(map), orm_image(map)]
+    };
     let atlas = AtlasMaps {
-        albedo: images.add(atlas_image(&avatar.skin)),
-        normal: images.add(normal_image(&avatar.skin)),
-        orm: images.add(orm_image(&avatar.skin)),
+        albedo: images.add(albedo),
+        normal: images.add(normal),
+        orm: images.add(orm),
         glow: glow_image(&avatar.skin).map(|glow| images.add(glow)),
     };
     // The cloth's own atlas, when the outfit wears a texture (#50): laid out
@@ -358,9 +370,13 @@ pub fn spawn_avatar(
         }
         if drawn.kind == MeshKind::Skin {
             // The skin's material is the world's to choose (#64): see above.
+            let mut own = mesh_of(drawn);
+            if let Some(pelt) = &avatar.pelt {
+                fur::shade_locks(&mut own, pelt);
+            }
             let mesh = commands
                 .spawn((
-                    Mesh3d(meshes.add(mesh_of(drawn))),
+                    Mesh3d(meshes.add(own)),
                     Transform::default(),
                     skin.clone(),
                     ChildOf(root),
@@ -394,6 +410,14 @@ pub fn spawn_avatar(
         if drawn.kind == MeshKind::Veil {
             commands.entity(mesh).insert(NotShadowCaster);
         }
+    }
+    // The fur that stands on an animal's skin. No layer of it is made here:
+    // [`fur::wear_fur`] does that when a camera comes near.
+    if avatar.pelt.is_some() {
+        commands.entity(root).queue_handled(
+            fur::dress(atlas.albedo.clone(), skin.clone()),
+            bevy::ecs::error::warn,
+        );
     }
     // The far tier (#48): one entity more, drawn with the near hair's own
     // material - the far solid takes the strand mask's solid row, so the cut

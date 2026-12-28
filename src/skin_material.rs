@@ -87,6 +87,12 @@
 //! environment takes it once, because the shader sets `specular_occlusion`
 //! rather than multiplying Bevy's.
 //!
+//! **An animal's painted hair.** On a skin with long hair ([`crate::fur`]) the
+//! vertex colours' alpha says how shaggy it is there, and the shader darkens
+//! the coat between its painted locks by as much as standing fur is darker
+//! there, so the two change over without a step in the shade. Every other
+//! skin's alpha is one, which leaves it as it was.
+//!
 //! # What it costs
 //!
 //! **No binding and no texture unit.** The extension binds nothing; the

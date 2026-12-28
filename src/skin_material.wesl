@@ -40,6 +40,24 @@ import bevy_core_pipeline::oit::draw::oit_draw;
 // occlusion outside the mouth is mild enough that less would show nothing.
 const DIRECT_OCCLUSION: f32 = 1.0;
 
+// An animal's painted coat, where its hair is long (`crate::fur`): as light at
+// its locks and as dark between them as the layers that stand on it near a
+// camera are, by the same numbers as `fur_material.wesl`, held together by a
+// test. `lock` is the sheet's alpha, how far up the hair reaches.
+const REACH: vec3<f32> = vec3<f32>(0.12, 0.72, 0.36);
+const UNDER: f32 = 0.45;
+const ROOT: f32 = 0.45;
+const TIP: f32 = 1.25;
+// How high the tallest hair in a lock stands on the picture of hairs, and how
+// much of all this is seen on the whole: measured beside three layers.
+const HAIR: f32 = 0.62;
+
+fn lock_shade(lock: f32) -> f32 {
+    let reach = dot(REACH, vec3(1.0, lock, HAIR));
+    return mix(ROOT, TIP, saturate((reach - UNDER) / (1.0 - UNDER)))
+        * max(1.0 - 2.0 * max(UNDER + 0.1 - reach, 0.0), 0.35);
+}
+
 // How buried a texel is, as specular sees it: Lagarde and de Rousiers 2014,
 // "Moving Frostbite to Physically Based Rendering", the line Bevy's own
 // SSAO path computes (bevy_pbr `render/pbr_fragment.wesl`
@@ -93,6 +111,16 @@ fn fragment(
 
     // generate a PbrInput struct from the StandardMaterial bindings
     var pbr_input = pbr_input_from_standard_material(in, is_front);
+
+    // An animal's vertices say in their alpha where its hair is long: one is
+    // bare, a half is shaggy. Every other body's is one all over, and is left
+    // as it is. Here, because an opaque material's alpha is gone after this.
+    @if(VERTEX_COLORS)
+    if in.color.a < 1.0 {
+        let lock = pbr_input.material.base_color.a / in.color.a;
+        let shade = mix(1.0, lock_shade(lock), 2.0 - 2.0 * in.color.a);
+        pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * shade, 1.0);
+    }
 
     // alpha discard
     pbr_input.material.base_color = alpha_discard(

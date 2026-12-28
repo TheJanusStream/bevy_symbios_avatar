@@ -165,6 +165,8 @@ pub mod convert;
 pub mod driver;
 #[cfg(feature = "editor")]
 pub mod editor;
+pub mod fur;
+pub mod fur_material;
 pub mod ground;
 pub mod skin_material;
 pub mod spawn;
@@ -179,6 +181,8 @@ pub use convert::{atlas_image, mesh_of, normal_image, orm_image, polymesh_to_bev
 pub use driver::{AvatarDriver, Drive, Drove, drive_avatar_bodies};
 #[cfg(feature = "editor")]
 pub use editor::{EditedAvatar, RecordEditor, RecordEditorPlugin};
+pub use fur::{FurCoat, FurLod, FurStep, FurTier};
+pub use fur_material::{FurExtension, FurMaterial};
 pub use ground::GroundPatch;
 pub use skin_material::{SkinExtension, SkinMaterial};
 pub use spawn::{
@@ -224,6 +228,9 @@ pub enum AvatarSystems {
 /// material needs the render app to exist first as well: an app that adds
 /// `RenderPlugin` after this plugin gives the skin a material nothing draws
 /// (see [`skin_material`]).
+///
+/// [`FurMaterial`], what an animal's standing fur is drawn with, is registered
+/// under the same terms, and [`FurLod`] says how near an animal wears it.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AvatarPlugin;
 
@@ -266,5 +273,16 @@ impl Plugin for AvatarPlugin {
         // The skin's material and its shader (#64), where the app has an
         // asset server to take them.
         skin_material::register(app);
+        // An animal's standing fur, the same way: its material, how near it is
+        // worn, and what puts it on. An app without the material has animals
+        // in their painted skin alone, and nothing to do for them.
+        fur_material::register(app);
+        let furred = resource_exists::<Assets<FurMaterial>>;
+        app.init_resource::<fur::FurLod>()
+            .add_systems(Startup, fur::lay_hairs.run_if(furred))
+            .add_systems(
+                Update,
+                fur::wear_fur.in_set(AvatarSystems::Apply).run_if(furred),
+            );
     }
 }

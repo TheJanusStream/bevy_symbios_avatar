@@ -18,6 +18,7 @@
 //! cargo run --release -F builtin-clips --example viewer -- --gesture Greeting
 //! cargo run --release -F builtin-clips --example viewer -- --seed 7
 //! cargo run --release -F builtin-clips --example viewer -- --quadruped
+//! cargo run --release -F builtin-clips --example viewer -- --animal --family fox  # a species of the families
 //! cargo run --release -F builtin-clips --example viewer -- --quadruped --gesture Sit  # down, and held
 //! cargo run --release -F builtin-clips --example viewer -- --winged --family bat   # a bird, a bat or a glider
 //! cargo run --release -F builtin-clips --example viewer -- --winged --fly takeoff  # up, and flapping
@@ -197,9 +198,10 @@ use bevy_symbios_avatar::editor::{RecordEditor, RecordEditorPlugin, triangle_cei
 use bevy_symbios_avatar::strips::{AccelClock, PaceStep, Row, Sample, StripPlan, stitch};
 use bevy_symbios_avatar::{AvatarBody, AvatarPlugin, AvatarSystems, Clips};
 use symbios_avatar::anim::driver::Carriage;
+use symbios_avatar::animal::species;
 use symbios_avatar::plan::kin::{Blended, Kin, Lineage};
 use symbios_avatar::{
-    Archetype, AvatarRecord, BodyPlan, Composites, QuadrupedParams, WingedParams,
+    AnimalParams, Archetype, AvatarRecord, BodyPlan, Composites, QuadrupedParams, WingedParams,
 };
 
 /// How far the camera starts from the body, as a multiple of its longest side.
@@ -793,6 +795,8 @@ fn starting_editor() -> RecordEditor {
         Archetype::Quadruped(QuadrupedParams::default())
     } else if args.iter().any(|arg| arg == "--winged") {
         Archetype::Winged(WingedParams::default())
+    } else if args.iter().any(|arg| arg == "--animal") {
+        Archetype::Animal(AnimalParams::default())
     } else {
         Archetype::default()
     };
@@ -811,6 +815,15 @@ fn starting_editor() -> RecordEditor {
         match &mut record.archetype {
             Archetype::Quadruped(params) => pick_family(params, &mut record.composites, &name),
             Archetype::Winged(params) => pick_family(params, &mut record.composites, &name),
+            // `--animal --family fox`: an animal by its species' name.
+            Archetype::Animal(params) => {
+                if let Some(kind) = species::named(&name) {
+                    params.become_species(kind);
+                } else {
+                    let names: Vec<&str> = species::ALL.iter().map(|kind| kind.name).collect();
+                    eprintln!("--family {name}: not one of {}", names.join(", "));
+                }
+            }
             Archetype::Humanoid(_) | Archetype::Unknown { .. } => {
                 eprintln!("--family {name}: a person has no family");
             }
