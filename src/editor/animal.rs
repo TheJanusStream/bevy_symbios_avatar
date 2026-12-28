@@ -4,11 +4,12 @@
 use bevy::color::{LinearRgba, Srgba};
 use bevy_egui::egui;
 use symbios_avatar::AnimalParams;
-use symbios_avatar::animal::species::{Family, Species};
+use symbios_avatar::animal::species::{Born, Family, Species};
 use symbios_avatar::animal::{HEADS, TAILS_MOST, coats};
+use symbios_avatar::extras::{self, Extra};
 use symbios_avatar::plan::Cross;
 
-use super::{axis, chooser, free_colour, signed};
+use super::{axis, chooser, free_colour, next_marks, signed};
 
 /// An animal's body: its species, what it is crossed with, how many heads and
 /// tails it has, and the sliders that bend all of it.
@@ -129,8 +130,61 @@ fn count(ui: &mut egui::Ui, name: &str, stored: &mut u8, own: u8, most: u8) -> b
     true
 }
 
-/// An animal's coat: the ones its species wears, everybody else's, and colours
-/// of its own over any of them.
+/// What its species is born with, horns or a mane or wings: to be changed, which
+/// puts the piece on the record as it is, or taken away and given back.
+pub(super) fn born(
+    ui: &mut egui::Ui,
+    kinds: &[&'static extras::Kind],
+    own: &[Born],
+    worn: &mut Vec<Extra>,
+) -> bool {
+    let mut changed = false;
+    for own in own {
+        let Some(kind) = kinds.iter().find(|kind| kind.name == own.kind) else {
+            continue;
+        };
+        let taken = worn
+            .iter()
+            .position(|piece| piece.kind == own.kind && piece.style == extras::NONE);
+        if taken.is_none() && worn.iter().any(|piece| piece.kind == own.kind) {
+            continue;
+        }
+        ui.push_id(own.kind, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let style = kind.style(own.style).or(kind.styles.first());
+                let label = style.map_or("", |style| style.label);
+                if let Some(at) = taken {
+                    ui.label(format!("born with {}: taken away", kind.label));
+                    if ui.small_button("give back").clicked() {
+                        worn.remove(at);
+                        changed = true;
+                    }
+                    return;
+                }
+                ui.label(format!("born with {}: {label}", kind.label));
+                let room = worn.len() < extras::MOST;
+                if ui
+                    .add_enabled(room, egui::Button::new("change").small())
+                    .clicked()
+                {
+                    worn.push(own.extra());
+                    changed = true;
+                }
+                if ui
+                    .add_enabled(room, egui::Button::new("take away").small())
+                    .clicked()
+                {
+                    worn.push(Extra::new(own.kind, extras::NONE));
+                    changed = true;
+                }
+            });
+        });
+    }
+    changed
+}
+
+/// An animal's coat: the ones its species wears, everybody else's, where the
+/// patches, spots and stripes of it lie, and colours of its own over any of them.
 pub(super) fn coat(ui: &mut egui::Ui, params: &mut AnimalParams) -> bool {
     let mut changed = false;
     egui::CollapsingHeader::new("coat").show(ui, |ui| {
@@ -155,6 +209,17 @@ pub(super) fn coat(ui: &mut egui::Ui, params: &mut AnimalParams) -> bool {
             .collect();
         row(ui, "its own", &usual);
         row(ui, "of others", &others);
+        ui.horizontal(|ui| {
+            ui.label("where its marks lie");
+            if ui.button("lay them anew").clicked() {
+                params.marks = next_marks(params.marks);
+                changed = true;
+            }
+            if params.marks != 0 && ui.button("as the coat is shown").clicked() {
+                params.marks = 0;
+                changed = true;
+            }
+        });
 
         let inks = params.dressed().inks;
         let iris = params.kind().iris[0];
@@ -279,6 +344,7 @@ mod tests {
                 share: 0.437,
             }),
             coat: "merle".into(),
+            marks: 54_321,
             heads: 2,
             tails: 4,
             ..AnimalParams::of(&species::CORGI)
@@ -438,6 +504,18 @@ mod tests {
         assert_eq!(panel.params.colours.ground, None);
     }
 
+    #[test]
+    fn a_coats_marks_are_laid_anew_and_put_back() {
+        let mut panel = Panel::of(AnimalParams::of(&species::COW));
+        assert!(!panel.shows("as the coat is shown"));
+        assert!(panel.click("lay them anew"));
+        let first = panel.params.marks;
+        assert!(panel.click("lay them anew"));
+        assert!(first != 0 && panel.params.marks != first);
+        assert!(panel.click("as the coat is shown"));
+        assert_eq!(panel.params.marks, 0);
+    }
+
     /// A species of a newer build keeps its name until another is picked, and
     /// its stand-in can be picked too.
     #[test]
@@ -462,7 +540,8 @@ mod tests {
         let mut record = AvatarRecord::new("Rover", Archetype::Animal(AnimalParams::default()));
         let shown = offered(&mut record);
         assert!(shown.iter().any(|label| label == "coat"), "{shown:?}");
-        for section in ["skin", "eyes", "face", "hair", "outfit", "extras"] {
+        assert!(shown.iter().any(|label| label == "extras"), "{shown:?}");
+        for section in ["skin", "eyes", "face", "hair", "outfit"] {
             assert!(
                 !shown.iter().any(|label| label == section),
                 "{section}: {shown:?}"
@@ -485,6 +564,67 @@ mod tests {
         }
     }
 
+    /// What a species is born with can be changed, taken away and given back;
+    /// a record says nothing of it until then.
+    #[test]
+    fn what_it_is_born_with_is_changed_taken_away_and_given_back() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+        let mut record = AvatarRecord::new(
+            "Ivory",
+            Archetype::Animal(AnimalParams::of(&species::UNICORN)),
+        );
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 3000.0));
+        let frame = |record: &mut AvatarRecord, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut changed = false;
+            let output = headless_frame(&ctx, input, |ui| {
+                changed |= super::super::extra_axes(ui, record);
+            });
+            let nodes = output.platform_output.accesskit_update.expect("on").nodes;
+            let shown: Vec<_> = nodes
+                .iter()
+                .filter_map(|(_, node)| {
+                    let at = node.bounds()?;
+                    let text = node.label().or(node.value())?;
+                    Some((text.to_owned(), centre(at.x0, at.y0), centre(at.x1, at.y1)))
+                })
+                .collect();
+            (shown, changed)
+        };
+        let click = |record: &mut AvatarRecord, label: &str| {
+            frame(record, Vec::new());
+            let (shown, _) = frame(record, Vec::new());
+            let at = shown
+                .iter()
+                .filter(|(text, ..)| text == label)
+                .map(|&(_, low, high)| low + (high - low) * 0.5)
+                .min_by(|a, b| a.y.total_cmp(&b.y))
+                .unwrap_or_else(|| panic!("no {label}: {shown:?}"));
+            frame(record, vec![egui::Event::PointerMoved(at), press(at, true)]);
+            assert!(frame(record, vec![press(at, false)]).1, "{label}");
+        };
+        // The horn stands first of what a unicorn is born with.
+        let horn = &species::UNICORN.born[0];
+        click(&mut record, "take away");
+        assert_eq!(record.extras, [Extra::new(horn.kind, extras::NONE)]);
+        click(&mut record, "give back");
+        assert!(record.extras.is_empty());
+        click(&mut record, "change");
+        assert_eq!(record.extras, [horn.extra()]);
+        click(&mut record, "take off");
+        assert_eq!(record.extras, [Extra::new(horn.kind, extras::NONE)]);
+        click(&mut record, "give back");
+        click(&mut record, "change");
+        click(&mut record, "as it was born");
+        assert!(record.extras.is_empty());
+    }
+
     /// A body drawn for a species stays under the ceiling the readout names.
     #[test]
     fn a_rolled_animal_stays_under_its_ceiling() {
@@ -492,7 +632,7 @@ mod tests {
             atlas: 64,
             ..Default::default()
         };
-        for seed in 0..3 {
+        for seed in 0..12 {
             let mut record = AvatarRecord::new("Rover", Archetype::Animal(AnimalParams::default()));
             record.locks = LockSet::NONE;
             record.reroll(seed);

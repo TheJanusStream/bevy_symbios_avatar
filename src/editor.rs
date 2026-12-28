@@ -97,6 +97,7 @@ use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::platform::time::Instant;
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
+use symbios_avatar::animal::species::Born;
 use symbios_avatar::dress::{self, GarmentParams, GarmentTexture, SurfaceConfig};
 use symbios_avatar::extras::{self, Extra};
 use symbios_avatar::plan::kin::{Blended, Kin, Lineage};
@@ -672,11 +673,6 @@ pub fn identity(ui: &mut egui::Ui, record: &mut AvatarRecord) -> (bool, bool) {
             record.archetype = Archetype::Humanoid(HumanoidParams::default());
             changed = true;
         }
-        let quadruped = matches!(record.archetype, Archetype::Quadruped(_));
-        if ui.selectable_label(quadruped, "quadruped").clicked() && !quadruped {
-            record.archetype = Archetype::Quadruped(QuadrupedParams::default());
-            changed = true;
-        }
         // The third plan (symbios-avatar #420), switched to as a beast is: its
         // own default body, a bird, which the seed arrows then roll from.
         let winged = matches!(record.archetype, Archetype::Winged(_));
@@ -684,8 +680,8 @@ pub fn identity(ui: &mut egui::Ui, record: &mut AvatarRecord) -> (bool, bool) {
             record.archetype = Archetype::Winged(WingedParams::default());
             changed = true;
         }
-        // The families of species that take the beasts' place one by one
-        // (symbios-avatar milestone #30), the dogs first.
+        // The families of species (symbios-avatar milestone #30). What went on
+        // four legs before there were any is one of them once it is read.
         let animal = matches!(record.archetype, Archetype::Animal(_));
         if ui.selectable_label(animal, "animal").clicked() && !animal {
             record.archetype = Archetype::Animal(AnimalParams::default());
@@ -1976,23 +1972,32 @@ pub fn face_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
 /// eyes (#68, symbios-avatar #573).
 ///
 /// **Built from the engine's catalogue and naming nothing itself**
-/// ([`symbios_avatar::extras::kinds`]): a kind the engine learns is offered
+/// ([`extras::kinds`], [`extras::animal_kinds`]): a kind the engine learns is offered
 /// here the day it does, with its own styles, its own sliders and its own word
 /// for what each slider does to it.
 ///
-/// Drawn only for a person: a beast has its ornaments, which its own panel
-/// holds.
+/// Drawn for a person, and for an animal of the families with what fits one:
+/// there what its species is born with stands first, to be changed or taken
+/// away. An older beast has its ornaments, which its own panel holds.
 pub fn extra_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
-    if !record.archetype.anatomy().human_trunk() {
-        return false;
-    }
+    let (offered, own): (Vec<&'static extras::Kind>, &[Born]) = match &record.archetype {
+        Archetype::Animal(params) => (extras::animal_kinds().collect(), params.kind().born),
+        other if other.anatomy().human_trunk() => (extras::kinds().collect(), &[]),
+        _ => return false,
+    };
     let mut changed = false;
     egui::CollapsingHeader::new("extras").show(ui, |ui| {
-        changed |= add_extra(ui, &mut record.extras);
+        changed |= animal::born(ui, &offered, own, &mut record.extras);
+        changed |= add_extra(ui, &offered, &mut record.extras);
         let mut dropped = None;
         for (at, piece) in record.extras.iter_mut().enumerate() {
+            let own = own.iter().any(|own| own.kind == piece.kind);
+            // Said by the row above.
+            if own && piece.style == extras::NONE {
+                continue;
+            }
             ui.push_id(("extra", at), |ui| {
-                let (moved, drop) = extra_piece(ui, piece);
+                let (moved, drop) = extra_piece(ui, &offered, piece, own);
                 changed |= moved;
                 if drop {
                     dropped = Some(at);
@@ -2008,7 +2013,7 @@ pub fn extra_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
 }
 
 /// The catalogue, one row a group and one click a piece. Whether one was put on.
-fn add_extra(ui: &mut egui::Ui, worn: &mut Vec<Extra>) -> bool {
+fn add_extra(ui: &mut egui::Ui, offered: &[&'static extras::Kind], worn: &mut Vec<Extra>) -> bool {
     // Painted rather than hovered, since a greyed button shows no hover text.
     if worn.len() >= extras::MOST {
         ui.weak(format!("{} pieces is the most a body wears", extras::MOST));
@@ -2016,7 +2021,7 @@ fn add_extra(ui: &mut egui::Ui, worn: &mut Vec<Extra>) -> bool {
     }
     let mut picked = None;
     let mut groups: Vec<&'static str> = Vec::new();
-    for kind in extras::kinds() {
+    for kind in offered {
         if !groups.contains(&kind.group) {
             groups.push(kind.group);
         }
@@ -2024,7 +2029,7 @@ fn add_extra(ui: &mut egui::Ui, worn: &mut Vec<Extra>) -> bool {
     for group in groups {
         ui.horizontal_wrapped(|ui| {
             ui.small(group);
-            for kind in extras::kinds().filter(|kind| kind.group == group) {
+            for kind in offered.iter().filter(|kind| kind.group == group) {
                 if ui.small_button(format!("+ {}", kind.label)).clicked() {
                     picked = Some(kind);
                 }
@@ -2034,15 +2039,23 @@ fn add_extra(ui: &mut egui::Ui, worn: &mut Vec<Extra>) -> bool {
     let Some(kind) = picked else {
         return false;
     };
+    // One that an animal has none of any more is given back that way.
+    worn.retain(|piece| piece.kind != kind.name || piece.style != extras::NONE);
     let style = kind.styles.first().map_or("", |style| style.name);
     worn.push(Extra::new(kind.name, style));
     true
 }
 
 /// One piece a body wears: its style, its sliders and its colours. Whether it
-/// changed, and whether it is to be taken off.
-fn extra_piece(ui: &mut egui::Ui, piece: &mut Extra) -> (bool, bool) {
-    let known = extras::kinds().find(|kind| kind.name == piece.kind);
+/// changed, and whether its entry is to go. `own` is one of a kind the animal
+/// is born with, and there it can be taken off or be as it was born.
+fn extra_piece(
+    ui: &mut egui::Ui,
+    offered: &[&'static extras::Kind],
+    piece: &mut Extra,
+    own: bool,
+) -> (bool, bool) {
+    let known = offered.iter().find(|kind| kind.name == piece.kind);
     let style = known.and_then(|kind| kind.style(&piece.style).or(kind.styles.first()));
     let title = match (known, style) {
         (Some(kind), Some(style)) => format!("{}: {}", kind.label, style.label),
@@ -2055,7 +2068,18 @@ fn extra_piece(ui: &mut egui::Ui, piece: &mut Extra) -> (bool, bool) {
         .id_salt("piece")
         .default_open(true)
         .show(ui, |ui| {
-            drop = ui.small_button("take off").clicked();
+            ui.horizontal_wrapped(|ui| {
+                let off = ui.small_button("take off").clicked();
+                if own {
+                    drop = ui.small_button("as it was born").clicked();
+                    if off {
+                        *piece = Extra::new(&piece.kind, extras::NONE);
+                        changed = true;
+                    }
+                } else {
+                    drop = off;
+                }
+            });
             let (Some(kind), Some(style)) = (known, style) else {
                 // Painted, not hovered, for the reason `kept_unknown` gives.
                 ui.small(
@@ -3204,9 +3228,10 @@ pub const TRIANGLE_TARGET: usize = 26_700;
 /// holds beasts where they stand instead.
 pub const BEAST_TRIANGLE_TARGET: usize = 29_800;
 
-/// What an animal of a species with one head and one tail may draw: what the
-/// engine's own budget test holds it to.
-pub const ANIMAL_TRIANGLE_TARGET: usize = 17_000;
+/// What an animal of a species with one head and one tail may draw, with the
+/// horns, the wings and whatever else it is born with or a fable gave it: what
+/// the engine's own budget test holds it to.
+pub const ANIMAL_TRIANGLE_TARGET: usize = 23_000;
 
 /// What an animal with five heads and nine tails may draw, the most a record
 /// can ask for: see [`ANIMAL_TRIANGLE_TARGET`].
@@ -3317,7 +3342,7 @@ pub fn measure_aperture(body: Option<&AvatarBody>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use symbios_avatar::{CoatColours, Family, Fur, LockSet};
+    use symbios_avatar::{CoatColours, Family, LockSet};
 
     /// A quadruped's axes, for [`axes`]: its own list, since a beast's
     /// body, face, coat and fur put [`axes`] past a hundred lines.
@@ -4952,111 +4977,6 @@ mod tests {
     }
 
     #[test]
-    fn a_quadruped_with_every_axis_set_survives_the_wire_exactly() {
-        // `every_axis_the_panel_writes_survives_the_wire_exactly` for the other
-        // plan, a cross with every axis off its neutral (symbios-avatar #366).
-        let mut beast = AvatarRecord::new(
-            "Beast",
-            Archetype::Quadruped(QuadrupedParams {
-                height: 1.234_56,
-                body_length: -0.456_78,
-                leg_length: 0.234_56,
-                neck_length: 0.678_91,
-                head_size: -0.123_45,
-                tail_length: 0.912_34,
-                family: Family::Horse,
-                hybrid: Some(Family::Dog),
-                blend: 0.345_67,
-                muzzle_length: 0.456_78,
-                stance: 0.876_54,
-                neck_carriage: 0.543_21,
-                tail_carriage: -0.765_43,
-                chest_depth: 0.987_65,
-                appeal: 1.123_45,
-                muzzle_breadth: -0.345_67,
-                stop: 0.654_32,
-                eye_set: -0.789_12,
-                pupil: Pupil::Slit,
-                ear_size: 0.234_56,
-                ear_point: -0.567_89,
-                ear_carriage: -0.912_34,
-                nose: Nose::Soft,
-                feet: Feet::Pads,
-                whiskers: 0.456_78,
-                // symbios-avatar #402: every piece, off the grid before the sanitize.
-                ornaments: {
-                    let mut worn = Ornaments::default();
-                    for kind in OrnamentKind::ALL {
-                        worn.wear(kind, true);
-                        if let Some(piece) = worn.get_mut(kind) {
-                            piece.length = 1.234_56;
-                            piece.curve = -0.345_67;
-                            piece.base = [0.123_45, 0.2, 0.3];
-                        }
-                    }
-                    if let Some(antlers) = &mut worn.antlers {
-                        antlers.points = 7;
-                        antlers.fork = 0.654_32;
-                    }
-                    worn
-                },
-                // symbios-avatar #368: every locus off its default.
-                coat: Coat {
-                    pigment: Pigment::Liver,
-                    dilute: true,
-                    agouti: Agouti::TanPoints,
-                    pattern: Pattern::Rosettes,
-                    points: true,
-                    white: White::Irish,
-                    merle: true,
-                    roan: true,
-                    dun: true,
-                    tortie: true,
-                    intensity: 1.345_67,
-                    fantasy: Fantasy::Ocean,
-                    marks: 54_321,
-                    // symbios-avatar #401: every colour picked.
-                    colours: CoatColours {
-                        dark: Some([0.123_45, 0.2, 0.3]),
-                        light: Some([0.4, 0.567_89, 0.6]),
-                        white: Some([0.7, 0.8, 0.912_34]),
-                        leather: Some([0.345_67, 0.1, 0.2]),
-                        horn: Some([0.3, 0.456_78, 0.5]),
-                        mane: Some([0.6, 0.7, 0.678_91]),
-                        tail: Some([0.789_12, 0.8, 0.9]),
-                    },
-                },
-                // symbios-avatar #369: every zone off none.
-                fur: Fur {
-                    mane: 0.987_65,
-                    ruff: 1.234_56,
-                    tail: 2.345_67,
-                    feathering: 0.456_78,
-                    tufts: 0.678_91,
-                    mane_stiffness: 0.789_12,
-                },
-            }),
-        );
-        beast.sanitize();
-        let mut editor = RecordEditor::new(beast);
-        editor.touched();
-        let json = to_json(&editor.record);
-        let mut back: AvatarRecord = serde_json::from_str(&json).expect("its own JSON parses");
-        back.sanitize();
-        for ((name, before), (_, after)) in axes(&editor.record).iter().zip(axes(&back)) {
-            assert_eq!(
-                before.to_bits(),
-                after.to_bits(),
-                "{name} went out as {before} and came back as {after}"
-            );
-        }
-        assert_eq!(
-            editor.record, back,
-            "the record did not survive its own JSON"
-        );
-    }
-
-    #[test]
     fn a_winged_body_is_the_third_choice_and_switched_to_as_a_beast_is() {
         // symbios-avatar #420: three plans, each a choice in the body row, and
         // a switch to the winged one gives its own default body, as a switch
@@ -5065,7 +4985,7 @@ mod tests {
         let shown = labels(|ui| {
             identity(ui, &mut record);
         });
-        for body in ["humanoid", "quadruped", "winged"] {
+        for body in ["humanoid", "animal", "winged"] {
             assert!(shown.iter().any(|label| label == body), "{shown:?}");
         }
         click(
@@ -5080,12 +5000,9 @@ mod tests {
             |ui| {
                 identity(ui, &mut record);
             },
-            "quadruped",
+            "animal",
         );
-        assert_eq!(
-            record.archetype,
-            Archetype::Quadruped(QuadrupedParams::default())
-        );
+        assert_eq!(record.archetype, Archetype::Animal(AnimalParams::default()));
     }
 
     #[test]
@@ -5649,7 +5566,7 @@ mod tests {
             29_800
         );
         let mut animal = AnimalParams::default();
-        assert_eq!(triangle_ceiling(&Archetype::Animal(animal.clone())), 17_000);
+        assert_eq!(triangle_ceiling(&Archetype::Animal(animal.clone())), 23_000);
         animal.heads = 3;
         assert_eq!(triangle_ceiling(&Archetype::Animal(animal)), 55_000);
         assert_eq!(
