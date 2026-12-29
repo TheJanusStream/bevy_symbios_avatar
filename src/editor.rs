@@ -1909,9 +1909,10 @@ fn flank_style(ui: &mut egui::Ui, style: &mut symbios_avatar::FlankStyle) -> boo
     changed
 }
 
-/// What the body is wearing: a top, what goes over it, trousers and shoes, each
-/// a style, its colours, a length and optionally a texture (symbios-avatar
-/// #354, #568).
+/// What the body is wearing: a top, what goes over it, trousers and shoes, and
+/// what is on its hands and round its neck. Each is a style, its colours, a length
+/// and a fit where it has them, and optionally a texture (symbios-avatar #354,
+/// #568, #591).
 ///
 /// One nested header per garment, the hair section's shape and for its
 /// reason: a texture's own panel is a dozen controls, and two of them open at
@@ -1926,7 +1927,7 @@ pub fn outfit_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
     let outfit = &mut record.outfit;
     let mut changed = false;
     egui::CollapsingHeader::new("outfit").show(ui, |ui| {
-        let slots: [(&str, &mut GarmentParams, &[&str], Option<Lengths>); 4] = [
+        let slots: [(&str, &mut GarmentParams, &[&str], Option<Lengths>); 6] = [
             (
                 "top",
                 &mut outfit.top,
@@ -1946,9 +1947,15 @@ pub fn outfit_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
                 Some((dress::TROUSER_RANGE, &LEG_PRESETS)),
             ),
             ("shoes", &mut outfit.shoes, &dress::SHOES, None),
+            ("hands", &mut outfit.hands, &dress::HANDS, None),
+            ("neck", &mut outfit.neck, &dress::NECKS, None),
         ];
         for (name, worn, choices, lengths) in slots {
-            changed |= zone(ui, name, |ui| garment(ui, name, worn, choices, lengths));
+            // A shoe has the size of its foot.
+            let fits = name != "shoes";
+            changed |= zone(ui, name, |ui| {
+                garment(ui, name, worn, choices, lengths, fits)
+            });
         }
     });
     changed
@@ -1976,7 +1983,28 @@ const LEG_PRESETS: [(&str, f32); 4] = [
     ("ankle", 1.0),
 ];
 
-/// One garment: which it is, its colours, its length, and what it is made of.
+/// The styles of a slot as its menu lists them: nothing first, then what is worn
+/// every day, then the rest. A few of them need no headings.
+fn racks<'a>(choices: &[&'a str]) -> Vec<Group<'a, &'a str>> {
+    /// How many garments for other occasions are worth a heading of their own.
+    const MANY: usize = 3;
+    let lines = |keep: &dyn Fn(&str) -> bool| -> Vec<(&'a str, &'a str)> {
+        let kept = choices.iter().filter(|&&name| keep(name));
+        kept.map(|&name| (name, name)).collect()
+    };
+    let nothing = lines(&|name| name == dress::NONE);
+    let everyday = lines(&|name| name != dress::NONE && dress::is_everyday(name));
+    let others = lines(&|name| !dress::is_everyday(name));
+    let [one, two] = if others.len() < MANY {
+        ["", ""]
+    } else {
+        ["everyday", "feasts, other times and places"]
+    };
+    vec![("", nothing), (one, everyday), (two, others)]
+}
+
+/// One garment: which it is, its colours, its length, how it sits, and what it is
+/// made of.
 ///
 /// **The length is a share of the limb, and the slider says so**: `0.5` is the
 /// elbow or the knee on every body, whatever its proportions, and the hem lands
@@ -1990,10 +2018,10 @@ fn garment(
     worn: &mut GarmentParams,
     choices: &[&str],
     lengths: Option<Lengths>,
+    fits: bool,
 ) -> bool {
     let mut changed = false;
-    let all = choices.iter().map(|&name| (name, name)).collect();
-    let picked = choice(ui, "style", &worn.style, vec![("", all)], |name| {
+    let picked = choice(ui, "style", &worn.style, racks(choices), |name| {
         worn.style == *name
     });
     if let Some(name) = picked {
@@ -2025,6 +2053,10 @@ fn garment(
             }
         }
         changed |= axis(ui, "length", &mut worn.length, range.0..=range.1);
+    }
+    if fits {
+        let (tight, baggy) = dress::FIT_RANGE;
+        changed |= axis(ui, "tight to baggy", &mut worn.fit, tight..=baggy);
     }
     changed |= garment_texture(ui, id, &mut worn.texture);
     changed
@@ -2653,14 +2685,17 @@ mod tests {
                 out.push((named(of, &format!("{what} {channel}")), *share));
             }
         };
-        // The outfit (symbios-avatar #354, #568): four garments of a colour,
-        // a second one if somebody chose it, and a length but for the shoes'.
+        // The outfit (symbios-avatar #354, #568, #591): six garments of a colour
+        // and a second one if somebody chose it. Three have a length, and all but
+        // the shoes sit tight or loose.
         let outfit = &record.outfit;
         let slots = [
             ("top", &outfit.top),
             ("over", &outfit.over),
             ("trousers", &outfit.trousers),
             ("shoes", &outfit.shoes),
+            ("hands", &outfit.hands),
+            ("neck", &outfit.neck),
         ];
         for (name, garment) in slots {
             colour(name, "colour", Some(garment.colour));
@@ -2679,8 +2714,11 @@ mod tests {
             out.extend(piece.glow.map(|glow| (named(&piece.kind, "glow"), glow)));
         }
         for (name, garment) in slots {
-            if name != "shoes" {
+            if ["top", "over", "trousers"].contains(&name) {
                 out.push((named(name, "length"), garment.length));
+            }
+            if name != "shoes" {
+                out.push((named(name, "fit"), garment.fit));
             }
             // A texture's own two axes, where a garment wears one. Its surface's
             // config rides the wire in ten-thousandths rather than thousandths,
@@ -2956,6 +2994,20 @@ mod tests {
         record.outfit.shoes.colour = [0.727_27, 0.181_81, 0.949_49];
         record.outfit.trousers.colour = [0.919_19, 0.050_50, 0.444_44];
         record.outfit.trousers.length = 0.666_66;
+        record.outfit.hands.style = "gloves".to_owned();
+        record.outfit.hands.colour = [0.363_63, 0.111_11, 0.777_77];
+        record.outfit.neck.style = "scarf".to_owned();
+        record.outfit.neck.colour = [0.141_41, 0.888_88, 0.323_23];
+        let outfit = &mut record.outfit;
+        for (garment, fit) in [
+            (&mut outfit.top, 0.434_34),
+            (&mut outfit.over, -0.565_65),
+            (&mut outfit.trousers, 0.989_89),
+            (&mut outfit.hands, -0.121_21),
+            (&mut outfit.neck, 0.232_32),
+        ] {
+            garment.fit = fit;
+        }
         record.outfit.top.texture = Some(GarmentTexture {
             surface: SurfaceConfig::named("Fabric").expect("Fabric is a surface"),
             scale: 3.333_33,
@@ -3063,10 +3115,14 @@ mod tests {
         // and what is worn by nobody by birth, sixteen for a piece with colours
         // and a glow of its own, whose nine sliders the engine's catalogue
         // names. Three of the outfit's belong to the accent `fiddled` chose.
+        //
+        // **162 -> 173** (symbios-avatar #591): what is on the hands and round the
+        // neck, a colour each, and how tight the five garments sit that are no
+        // shoes.
         let record = fiddled();
         let listed = axes(&record).len();
         assert_eq!(
-            listed, 162,
+            listed, 173,
             "the panel's coverage list names {listed} axes; if a record field \
              was added or removed, add it to `axes` and `fiddled` and correct \
              this count"
@@ -3518,6 +3574,7 @@ mod tests {
         for style in dress::TOPS {
             assert!(page.offers("style", style), "no {style}");
         }
+        assert!(page.offers("style", "feasts, other times and places"));
         assert!(page.pick("style", "sweater"));
         assert_eq!(page.on.outfit.top.style, "sweater");
         assert!(page.pick("cut", "elbow"));

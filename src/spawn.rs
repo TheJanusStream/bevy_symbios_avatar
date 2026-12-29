@@ -788,6 +788,7 @@ fn material_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::ecs::system::RunSystemOnce;
     use symbios_avatar::{Archetype, MeshKind};
 
     /// A headless app with just enough of Bevy to build a body.
@@ -824,6 +825,71 @@ mod tests {
             .id();
         app.update();
         entity
+    }
+
+    #[test]
+    fn the_drawing_half_leaves_a_request_and_draws_a_body_built_elsewhere() {
+        // An application whose bodies come from a worker adds this half alone,
+        // and must neither build here nor miss what draws and moves a body.
+        let record = AvatarRecord::new("Built elsewhere", Archetype::default());
+        for (whole, builds) in [(false, false), (true, true)] {
+            let mut app = App::new();
+            app.add_plugins((
+                MinimalPlugins,
+                AssetPlugin::default(),
+                bevy::transform::TransformPlugin,
+            ))
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Image>()
+            .init_asset::<SkinnedMeshInverseBindposes>();
+            if whole {
+                app.add_plugins(crate::AvatarPlugin);
+            } else {
+                app.add_plugins(crate::AvatarDrawPlugin);
+            }
+            let asked = app
+                .world_mut()
+                .spawn(SpawnAvatar::from(record.clone()))
+                .id();
+            app.update();
+            let world = app.world();
+            assert_eq!(world.get::<AvatarBody>(asked).is_some(), builds);
+            assert_eq!(world.get::<SpawnAvatar>(asked).is_some(), !builds);
+
+            // And one that was built elsewhere is drawn, and turned as asked.
+            let avatar = Avatar::build(&record).expect("a person builds");
+            let mut pose = AvatarPose(Pose::rest(&avatar.rig));
+            pose.0.rotations[0] = Quat::from_rotation_y(0.5);
+            let mut built = Some(avatar);
+            let root = app.world_mut().spawn_empty().id();
+            app.world_mut()
+                .run_system_once(
+                    move |mut commands: Commands,
+                          mut meshes: ResMut<Assets<Mesh>>,
+                          mut materials: ResMut<Assets<StandardMaterial>>,
+                          mut images: ResMut<Assets<Image>>,
+                          mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>| {
+                        spawn_avatar(
+                            &mut commands,
+                            root,
+                            built.take().expect("drawn once"),
+                            0.0,
+                            &mut meshes,
+                            &mut materials,
+                            &mut images,
+                            &mut bindposes,
+                        );
+                    },
+                )
+                .expect("the body is drawn");
+            app.world_mut().entity_mut(root).insert(pose);
+            app.update();
+            let world = app.world();
+            let joints = world.get::<AvatarJoints>(root).expect("its joints");
+            let hips = world.get::<Transform>(joints.0[0]).expect("placed");
+            assert!(hips.rotation.angle_between(Quat::from_rotation_y(0.5)) < 1e-4);
+        }
     }
 
     #[test]

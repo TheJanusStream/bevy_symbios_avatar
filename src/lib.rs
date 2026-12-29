@@ -213,10 +213,31 @@ pub enum AvatarSystems {
     Apply,
 }
 
-/// Draws avatars.
+/// Builds and draws avatars.
 ///
-/// Adds the system that turns a [`SpawnAvatar`] request into geometry, and
-/// declares the [`AvatarSystems`] order every other plugin in this crate hangs
+/// Everything [`AvatarDrawPlugin`] does, and the system that turns a
+/// [`SpawnAvatar`] request into geometry. **Add it after `DefaultPlugins`**, as that
+/// one says.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct AvatarPlugin;
+
+impl Plugin for AvatarPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins(AvatarDrawPlugin).add_systems(
+            Update,
+            spawn::build_requested_avatars.in_set(AvatarSystems::Build),
+        );
+    }
+}
+
+/// Draws avatars somebody else has built, and answers no [`SpawnAvatar`].
+///
+/// For an application that has its bodies built elsewhere, as a page has them built in
+/// a worker, and hands each to [`spawn_avatar`]. Its program is then linked without
+/// what only builds: most of the engine, and the figure, the wardrobe and the hide it
+/// carries, 2.2 MB that do not pack.
+///
+/// It declares the [`AvatarSystems`] order every other plugin in this crate hangs
 /// off. Bring your own camera and lights: this crate draws a body and holds no
 /// opinion about the scene it stands in.
 ///
@@ -232,9 +253,9 @@ pub enum AvatarSystems {
 /// [`FurMaterial`], what an animal's standing fur is drawn with, is registered
 /// under the same terms, and [`FurLod`] says how near an animal wears it.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct AvatarPlugin;
+pub struct AvatarDrawPlugin;
 
-impl Plugin for AvatarPlugin {
+impl Plugin for AvatarDrawPlugin {
     fn build(&self, app: &mut App) {
         app.configure_sets(
             Update,
@@ -244,10 +265,6 @@ impl Plugin for AvatarPlugin {
                 AvatarSystems::Apply,
             )
                 .chain(),
-        )
-        .add_systems(
-            Update,
-            spawn::build_requested_avatars.in_set(AvatarSystems::Build),
         )
         .add_systems(
             Update,

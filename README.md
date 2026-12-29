@@ -58,6 +58,15 @@ that wants to ask what it cost or where its head is.
 
 Bring your own camera and lights. `AvatarPlugin` draws a body and nothing else.
 
+### Bodies built somewhere else
+
+`AvatarPlugin` is two halves: the system that answers a `SpawnAvatar` by building the
+body, and `AvatarDrawPlugin`, which draws and moves a body that is there. An
+application that builds its bodies elsewhere, as a page does in a worker, adds
+`AvatarDrawPlugin` alone and hands each built `Avatar` to `spawn_avatar`. A program
+linked that way leaves out most of the engine, and the figure, the wardrobe and the
+hide it carries, 2.2 MB that do not pack.
+
 ### The order a frame does things in
 
 `AvatarSystems` declares three sets, chained in `Update`: `Build`, then
@@ -107,9 +116,9 @@ entries in its range table - which matters on WebGL2, where that table is a
 
 ### Clothes: one draw, textured or not
 
-An outfit is a top, something over it, trousers or a skirt, and shoes, each a
-named style with a colour, an accent, a length and optionally a texture. A
-dressed person arrives with a **cloth atlas**, `Avatar::cloth`, laid out like the
+An outfit is a top, something over it, trousers or a skirt, shoes, gloves and
+something round the neck, each a named style with a colour, an accent, a length, a
+fit from tight to far too large, and optionally a texture. A dressed person arrives with a **cloth atlas**, `Avatar::cloth`, laid out like the
 skin atlas: seams, folds and the weave are in it. `spawn_avatar` binds it to the
 cloth's material with its mip chain, so a woven shirt under a jacket over
 trousers and boots is still one cloth mesh and one draw. The cloth is drawn from
