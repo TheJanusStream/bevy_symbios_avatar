@@ -1,6 +1,6 @@
 [package]
 name = "bevy_symbios_avatar"
-version = "0.33.0"
+version = "0.34.0"
 edition = "2024"
 authors = ["Janus"]
 description = "Bevy integration for parametric avatars on atproto."
@@ -171,7 +171,11 @@ bevy = { version = "0.20", default-features = false, features = [
 # bodies from before the species gone: `Archetype::Quadruped` and
 # `Archetype::Winged`, `WingedParams`, and the hair cards' mask. `Rig::flier`
 # says what flies. Breaking for a 0.x crate, so this crate's version moves too.
-symbios-avatar = "0.30"
+#
+# **0.31 for birds afloat, people who fly and long hair that hangs**:
+# `Inputs::under` and `Stirring::wind` are new fields, and a rig says which joints
+# cloth and hair hang on. Breaking for a 0.x crate.
+symbios-avatar = "0.31"
 
 # The first dependency beyond bevy and the engine, and it is deliberate rather
 # than accidental. Judging a body off-line is a slow loop — change a constant,

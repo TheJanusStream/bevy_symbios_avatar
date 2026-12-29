@@ -539,7 +539,7 @@ type Undriven = (
 
 /// Turns what moves by itself (#68), a tail's sway, an antenna's quiver, a
 /// ring of stones going round a head, and hangs the skirt or the cloak a body
-/// wears as its pose has it.
+/// wears and its long hair as its pose has them.
 ///
 /// **For a body nobody drives, and nobody has to ask for it.** A body with an
 /// [`AvatarDriver`](crate::AvatarDriver) has this from the engine's own driver,
@@ -547,8 +547,9 @@ type Undriven = (
 /// a pose somebody wrote - a portrait, a figure on a stand - has these joints
 /// turned here, after [`apply_avatar_poses`] has written all the others. The
 /// engine's rig lists them ([`symbios_avatar::rig::Rig::moving`],
-/// [`symbios_avatar::rig::Rig::drapes`]). A body that wears nothing of the kind
-/// costs two length checks, and cloth is hung anew only when the pose changed.
+/// [`symbios_avatar::rig::Rig::draped`]). A body that wears nothing of the kind
+/// costs three length checks, and cloth and hair are hung anew only when the pose
+/// changed.
 pub fn stir_avatars(
     time: Res<Time>,
     bodies: Query<Undriven, Without<crate::AvatarDriver>>,
@@ -557,14 +558,14 @@ pub fn stir_avatars(
     for (posed, joints, body) in &bodies {
         let rig = &body.avatar.rig;
         let changed = posed.as_ref().is_some_and(DetectChanges::is_changed);
-        if rig.moving.is_empty() && (rig.drapes.is_empty() || !changed) {
+        let hangs = !(rig.drapes.is_empty() && rig.tresses.is_empty());
+        if rig.moving.is_empty() && !(hangs && changed) {
             continue;
         }
         let mut pose = posed.map_or_else(|| Pose::rest(rig), |posed| posed.0.clone());
         rig.stir(&mut pose, &Stirring::at(time.elapsed_secs_wrapped()));
-        let panels = rig.drapes.iter().flat_map(|drape| &drape.panels);
-        let cloth = panels.flat_map(|panel| panel.joints);
-        for index in rig.moving.iter().map(|moving| moving.joint).chain(cloth) {
+        let moving = rig.moving.iter().map(|moving| moving.joint);
+        for index in moving.chain(rig.draped()) {
             // A pose written for the body that stood here before may be shorter.
             let (Some(&joint), Some(&turn)) = (joints.0.get(index), pose.rotations.get(index))
             else {
@@ -1615,6 +1616,50 @@ mod tests {
         assert!(
             furthest(&app) > 0.3,
             "a thigh came up and the skirt did not"
+        );
+    }
+
+    #[test]
+    fn long_hair_hangs_where_nobody_drives() {
+        let mut app = app();
+        app.add_systems(Update, stir_avatars.after(apply_avatar_poses));
+        let mut record = AvatarRecord::new("Long-haired", Archetype::default());
+        record.hair.scalp.style = symbios_avatar::hair::ScalpStyle::Long { weight: 0.5 };
+        let root = app.world_mut().spawn(SpawnAvatar::from(record)).id();
+        app.update();
+        app.update();
+        let world = app.world();
+        let rig = world
+            .get::<AvatarBody>(root)
+            .expect("built")
+            .avatar
+            .rig
+            .clone();
+        let joints = world.get::<AvatarJoints>(root).expect("joints").0.clone();
+        let strands: Vec<usize> = rig
+            .tresses
+            .iter()
+            .flat_map(|tress| &tress.strands)
+            .map(|strand| strand.joints[0])
+            .collect();
+        assert!(!strands.is_empty(), "long hair hangs from nothing");
+        let mut pose = Pose::rest(&rig);
+        // The head laid back: what hangs from it goes on hanging down.
+        pose.rotations[rig.tresses[0].from] = Quat::from_rotation_x(-0.5);
+        app.world_mut().entity_mut(root).insert(AvatarPose(pose));
+        app.update();
+        let furthest = strands
+            .iter()
+            .map(|&at| {
+                let turn = app.world().get::<Transform>(joints[at]);
+                turn.expect("a transform")
+                    .rotation
+                    .angle_between(Quat::IDENTITY)
+            })
+            .fold(0.0, f32::max);
+        assert!(
+            furthest > 0.2,
+            "the hair went back with the head: {furthest}"
         );
     }
 

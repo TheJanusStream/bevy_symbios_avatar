@@ -295,9 +295,11 @@ sources and the clip's root travel taken out so the two stay comparable.
 `AvatarRecord` can carry: on a person 162 of them plus one whole-number count,
 across archetype, composites, skin, eyes, face, five hair regions, four
 garments, name, seed and the per-category locks a re-roll honours, with nine
-more for every extra the body wears. An animal has a page of its own: its
-species, picked in rows by family (on four legs, with scales, birds, bats and
-gliders), another of the family to cross it with, how young it is, up to eleven
+more for every extra the body wears. What is one of many - a hairstyle, a
+garment, a coat, a piece to put on, a colour to begin from - is picked from a
+menu that shows what it is now. An animal has a page of its own: its
+species, picked by family (on four legs, with scales, birds, bats and gliders),
+another of the family to cross it with, how young it is, up to eleven
 sliders that say how it differs from its species, how many heads and tails, and
 the coat it wears with any colour of its own over it. **What does nothing on a
 species is not shown**: a bird has a beak where a beast has a muzzle, a crest

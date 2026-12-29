@@ -107,6 +107,9 @@ use symbios_avatar::{
 use crate::spawn::{AvatarBody, spawn_avatar};
 
 mod animal;
+mod choice;
+
+use choice::{Group, Ramp, choice, presets};
 
 /// Atlas side used while an axis is moving.
 ///
@@ -1070,27 +1073,29 @@ pub fn skin_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
         // swatch cannot drift from the tone it paints.
         //
         // They follow `undertone` too, which is the point of sampling rather
-        // than hard-coding: the row restates itself as that slider moves, so
+        // than hard-coding: the menu restates itself as that slider moves, so
         // the interaction between the two axes is visible instead of guessed.
         ui.horizontal_wrapped(|ui| {
-            for stop in 0..=10u32 {
-                let melanin = f32::from(u16::try_from(stop).unwrap_or(0)) / 10.0;
-                let probe = symbios_avatar::SkinParams {
-                    melanin,
-                    ..record.skin
-                };
-                let picked = (record.skin.melanin - melanin).abs() < 0.05;
-                let button = egui::Button::new(if picked { "•" } else { " " })
-                    .fill(swatch(probe.base_tone()))
-                    .min_size(egui::vec2(20.0, 20.0));
-                if ui
-                    .add(button)
-                    .on_hover_text(format!("{melanin:.1}"))
-                    .clicked()
-                {
-                    record.skin.melanin = melanin;
-                    changed = true;
-                }
+            ui.label("complexion");
+            let skin = record.skin;
+            let tone = |melanin: f32| {
+                let probe = symbios_avatar::SkinParams { melanin, ..skin };
+                probe.base_tone().to_array()
+            };
+            let own = egui::Button::new(" ")
+                .fill(swatch(skin.base_tone()))
+                .min_size(egui::vec2(20.0, 20.0))
+                .sense(egui::Sense::hover());
+            ui.add(own).on_hover_text("as it is now");
+            let ramp = Ramp {
+                word: "melanin",
+                stops: 11,
+                paint: &tone,
+            };
+            let own = |_: [f32; 3], at: f32| (skin.melanin - at).abs() < 0.05;
+            if let Some((_, melanin)) = presets(ui, "complexion", &[ramp], own) {
+                record.skin.melanin = melanin;
+                changed = true;
             }
         });
         changed |= axis(ui, "melanin", &mut record.skin.melanin, 0.0..=1.0);
@@ -1285,31 +1290,22 @@ fn no_extras(ui: &mut egui::Ui, worn: &mut Vec<Extra>) -> bool {
     changed
 }
 
-/// The catalogue, one row a group and one click a piece. Whether one was put on.
+/// The catalogue in a menu, by its groups. Whether a piece was put on.
 fn add_extra(ui: &mut egui::Ui, offered: &[&'static extras::Kind], worn: &mut Vec<Extra>) -> bool {
     // Painted rather than hovered, since a greyed button shows no hover text.
     if worn.len() >= extras::MOST {
         ui.weak(format!("{} pieces is the most a body wears", extras::MOST));
         return false;
     }
-    let mut picked = None;
-    let mut groups: Vec<&'static str> = Vec::new();
-    for kind in offered {
-        if !groups.contains(&kind.group) {
-            groups.push(kind.group);
+    let mut groups: Vec<Group<&'static extras::Kind>> = Vec::new();
+    for &kind in offered {
+        let line = (kind.label, kind);
+        match groups.iter_mut().find(|(group, _)| *group == kind.group) {
+            Some((_, lines)) => lines.push(line),
+            None => groups.push((kind.group, vec![line])),
         }
     }
-    for group in groups {
-        ui.horizontal_wrapped(|ui| {
-            ui.small(group);
-            for kind in offered.iter().filter(|kind| kind.group == group) {
-                if ui.small_button(format!("+ {}", kind.label)).clicked() {
-                    picked = Some(kind);
-                }
-            }
-        });
-    }
-    let Some(kind) = picked else {
+    let Some(kind) = choice(ui, "put on", "pick a piece", groups, |_| false) else {
         return false;
     };
     // One that an animal has none of any more is given back that way.
@@ -1366,15 +1362,12 @@ fn extra_piece(
                 ui.small(format!("{why}; it is kept as it is unless you take it off"));
                 return;
             };
-            ui.horizontal_wrapped(|ui| {
-                for choice in kind.styles {
-                    let picked = choice.name == style.name;
-                    if ui.selectable_label(picked, choice.label).clicked() && !picked {
-                        choice.name.clone_into(&mut piece.style);
-                        changed = true;
-                    }
-                }
-            });
+            let styles = kind.styles.iter().map(|one| (one.label, one.name));
+            let own = |name: &&str| *name == style.name;
+            if let Some(name) = choice(ui, "style", "", vec![("", styles.collect())], own) {
+                name.clone_into(&mut piece.style);
+                changed = true;
+            }
             for &(slider, name) in style.sliders {
                 if on.is_some_and(|on| animal::is_idle(on, kind.name, style.name, slider)) {
                     continue;
@@ -1569,7 +1562,7 @@ fn tress<S: symbios_avatar::hair::Style>(
 /// **Both, and the pair is the point.** The melanin ramp
 /// is what a natural head of hair sits on and it is drawn here from the engine's
 /// own function rather than from a palette invented in this crate, so a swatch
-/// cannot drift from the hair it paints — the same argument the complexion row
+/// cannot drift from the hair it paints — the same argument the complexion menu
 /// makes. But the ramp's light end is a warm blonde, so it cannot say grey, and
 /// it cannot say green either; the record stores free sRGB precisely so that it
 /// can, and a panel offering only the ramp would put half the record out of
@@ -1610,63 +1603,44 @@ fn eye_colour(ui: &mut egui::Ui, name: &str, colour: &mut [f32; 3]) -> bool {
     )
 }
 
-/// The widget both of the above are: engine ramp swatches, then a free picker.
+/// The widget both of the above are: a free picker, and swatches of the engine's
+/// ramp in a menu beside it.
 fn ramped_colour(
     ui: &mut egui::Ui,
     name: &str,
     colour: &mut [f32; 3],
     ramp: impl Fn(f32) -> [f32; 3],
-    hover: &str,
+    word: &str,
 ) -> bool {
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
         ui.label(name);
-        changed |= swatch_row(
-            ui,
-            colour,
-            (0..=8u16).map(|stop| f32::from(stop) / 8.0),
-            ramp,
-            hover,
-        );
         changed |= free_colour(ui, colour);
+        let ramp = Ramp {
+            word,
+            stops: 9,
+            paint: &ramp,
+        };
+        changed |= preset_colour(ui, name, &[ramp], colour);
     });
     changed
 }
 
-/// A row of swatches sampled from `ramp` at `stops`, one click each to wear.
+/// The menu of quick picks beside a free picker. Whether one was picked.
 ///
 /// The swatch a colour sits on is marked, within a quarter of a byte, which is
 /// the picker's own precision.
-fn swatch_row(
-    ui: &mut egui::Ui,
-    colour: &mut [f32; 3],
-    stops: impl IntoIterator<Item = f32>,
-    ramp: impl Fn(f32) -> [f32; 3],
-    hover: &str,
-) -> bool {
-    let mut changed = false;
-    for at in stops {
-        let tone = ramp(at);
-        let picked = tone
-            .iter()
-            .zip(colour.iter())
-            .all(|(a, b)| (a - b).abs() < 0.004);
-        let button = egui::Button::new(if picked { "•" } else { " " })
-            .fill(swatch(symbios_avatar::Vec3::from_array(tone)))
-            .min_size(egui::vec2(18.0, 18.0));
-        if ui
-            .add(button)
-            .on_hover_text(format!("{hover} {at:.2}"))
-            .clicked()
-        {
-            *colour = tone;
-            changed = true;
-        }
+fn preset_colour(ui: &mut egui::Ui, name: &str, ramps: &[Ramp], colour: &mut [f32; 3]) -> bool {
+    let own = *colour;
+    let worn = |tone: [f32; 3], _: f32| tone.iter().zip(own).all(|(a, b)| (a - b).abs() < 0.004);
+    let picked = presets(ui, name, ramps, worn);
+    if let Some((tone, _)) = picked {
+        *colour = tone;
     }
-    changed
+    picked.is_some()
 }
 
-/// The free sRGB picker beside a row of swatches.
+/// The free sRGB picker beside a menu of swatches.
 ///
 /// Written back only when the picker changed, so a colour nobody touches keeps
 /// the value the record was loaded with rather than the byte the picker holds.
@@ -1695,40 +1669,34 @@ fn free_colour(ui: &mut egui::Ui, colour: &mut [f32; 3]) -> bool {
     changed
 }
 
-/// Styles that share a row, behind its small label.
+/// Styles that stand together in a menu, under their small word.
 type Row<S> = (&'static str, &'static [(&'static str, S)]);
 
-/// A region's styles, in rows of a kind.
+/// A region's styles in a menu, those of a kind together.
 ///
 /// Picking a style hands back a fresh instance of it rather than trying to carry
 /// an axis across: a bob's fringe and a tail's height are different quantities
 /// that happen to be spelled the same way, and carrying one into the other is
 /// how a panel writes a haircut nobody asked for.
 fn styles<S: Copy>(ui: &mut egui::Ui, current: &mut S, rows: &[Row<S>]) -> bool {
-    let mut changed = false;
-    for (kind, choices) in rows {
-        ui.horizontal_wrapped(|ui| {
-            ui.small(*kind);
-            for (name, style) in *choices {
-                // By variant, not by value: a bob at fringe 0.8 is still the bob,
-                // and comparing whole values left it unmarked and let a click on
-                // it reset the fringe to the middle.
-                let picked = std::mem::discriminant(current) == std::mem::discriminant(style);
-                if ui.selectable_label(picked, *name).clicked() && !picked {
-                    *current = *style;
-                    changed = true;
-                }
-            }
-        });
+    let groups = rows.iter().map(|&(kind, all)| (kind, all.to_vec()));
+    // By variant, not by value: a bob at fringe 0.8 is still the bob, and
+    // comparing whole values left it unmarked and let a click on it reset the
+    // fringe to the middle.
+    let own = std::mem::discriminant(current);
+    let own = |style: &S| std::mem::discriminant(style) == own;
+    let picked = choice(ui, "style", "", groups.collect(), own);
+    if let Some(style) = picked {
+        *current = style;
     }
-    changed
+    picked.is_some()
 }
 
 /// A line saying a region's record names a style this build cannot draw.
 ///
 /// **Painted, not hovered** (#48). Since engine 0.9 a record from a newer build
 /// that names a style this one does not know still loads: the region reads as
-/// `none` - which is what the row below shows as picked - and the style object
+/// `none` - which is what the menu below shows as picked - and the style object
 /// is kept and written back unchanged for as long as the region stays `none`,
 /// so saving the record does not delete somebody's haircut. Without this line
 /// the panel would show a bald region and say nothing, and picking any style
@@ -1989,7 +1957,7 @@ pub fn outfit_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
 /// How far a garment may run, and the lengths that have names of their own.
 type Lengths = ((f32, f32), &'static [(&'static str, f32)]);
 
-/// A top's lengths with names of their own, offered as buttons beside the
+/// A top's lengths with names of their own, offered in a menu above the
 /// slider: the old cuts (symbios-avatar #356) and the two between them a
 /// person names when they talk about a shirt.
 const SLEEVE_PRESETS: [(&str, f32); 5] = [
@@ -2024,16 +1992,14 @@ fn garment(
     lengths: Option<Lengths>,
 ) -> bool {
     let mut changed = false;
-    ui.horizontal_wrapped(|ui| {
-        ui.small("style");
-        for &name in choices {
-            let picked = worn.style == name;
-            if ui.selectable_label(picked, name).clicked() && !picked {
-                name.clone_into(&mut worn.style);
-                changed = true;
-            }
-        }
+    let all = choices.iter().map(|&name| (name, name)).collect();
+    let picked = choice(ui, "style", &worn.style, vec![("", all)], |name| {
+        worn.style == *name
     });
+    if let Some(name) = picked {
+        name.clone_into(&mut worn.style);
+        changed = true;
+    }
     if !choices.contains(&worn.style.as_str()) {
         // Painted, not hovered, for the reason `kept_unknown` gives.
         ui.small(format!(
@@ -2049,19 +2015,14 @@ fn garment(
     changed |= own_colour(ui, "second colour", &mut worn.accent, worn.colour);
     if let Some((range, presets)) = lengths {
         if !presets.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.small("length");
-                for &(name, length) in presets {
-                    // Against a thousandth, which is the grid the record holds a
-                    // length on: a preset the slider has landed on exactly is
-                    // that preset.
-                    let picked = (worn.length - length).abs() < 5e-4;
-                    if ui.selectable_label(picked, name).clicked() && !picked {
-                        worn.length = length;
-                        changed = true;
-                    }
-                }
-            });
+            // Against a thousandth, which is the grid the record holds a length
+            // on: a preset the slider has landed on exactly is that preset.
+            let own = |length: &f32| (worn.length - length).abs() < 5e-4;
+            let picked = choice(ui, "cut", "in between", vec![("", presets.to_vec())], own);
+            if let Some(length) = picked {
+                worn.length = length;
+                changed = true;
+            }
         }
         changed |= axis(ui, "length", &mut worn.length, range.0..=range.1);
     }
@@ -2069,35 +2030,32 @@ fn garment(
     changed
 }
 
-/// A garment's colour: quick picks from the engine's own dye wheel and a grey
-/// ramp, and a free picker beside them.
+/// A garment's colour: a free picker, and beside it a menu of quick picks from the
+/// engine's own dye wheel and a grey ramp.
 ///
 /// **Free first, the swatches a convenience.** The record stores any sRGB
 /// colour (#355) — the hue-and-shade it replaced could not say black, white or
-/// anything saturated — so the picker is the control and the rows are a start:
+/// anything saturated — so the picker is the control and the menu is a start:
 /// the wheel is `dress::dye` at a middle shade, the dyed-cloth colours the old
 /// axes reached, and the ramp is the neutrals a wheel has no room for.
 fn garment_colour(ui: &mut egui::Ui, name: &str, colour: &mut [f32; 3]) -> bool {
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
         ui.label(name);
-        // Eight hues round the wheel — its ninth stop would be its first —
-        // and nine greys from black to white.
-        changed |= swatch_row(
-            ui,
-            colour,
-            (0..8u16).map(|stop| f32::from(stop) / 8.0),
-            |hue| dress::dye(hue, 0.45),
-            "dye",
-        );
-        changed |= swatch_row(
-            ui,
-            colour,
-            (0..=8u16).map(|stop| f32::from(stop) / 8.0),
-            |level| [level; 3],
-            "grey",
-        );
         changed |= free_colour(ui, colour);
+        // Eight hues round the wheel - its ninth stop would be its first - and
+        // nine greys from black to white.
+        let dyes = Ramp {
+            word: "dye",
+            stops: 8,
+            paint: &|at| dress::dye(at * 7.0 / 8.0, 0.45),
+        };
+        let greys = Ramp {
+            word: "grey",
+            stops: 9,
+            paint: &|level| [level; 3],
+        };
+        changed |= preset_colour(ui, name, &[dyes, greys], colour);
     });
     changed
 }
@@ -3355,6 +3313,225 @@ mod tests {
             .collect()
     }
 
+    /// Something a frame of a panel shows: what it is, what it says, and where.
+    #[derive(Clone)]
+    pub(super) struct Seen {
+        id: egui::accesskit::NodeId,
+        role: egui::accesskit::Role,
+        by: Vec<egui::accesskit::NodeId>,
+        pub(super) text: String,
+        pub(super) rect: egui::Rect,
+    }
+
+    /// Frames of a part of the panel, its sections unfolded, and a hand that clicks
+    /// and picks on it.
+    pub(super) struct Page<S> {
+        ctx: egui::Context,
+        /// What the panel is about.
+        pub(super) on: S,
+        draw: fn(&mut egui::Ui, &mut S) -> bool,
+    }
+
+    impl<S> Page<S> {
+        pub(super) fn new(on: S, draw: fn(&mut egui::Ui, &mut S) -> bool) -> Self {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            // What opens, opens at once.
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            let mut page = Self { ctx, on, draw };
+            // `Memory::set_everything_is_visible` would open the menus too.
+            for name in [
+                "coat", "plumage", "scales", "skin", "extras", "outfit", "top",
+            ] {
+                let head = page
+                    .seen()
+                    .into_iter()
+                    .find(|one| one.role == egui::accesskit::Role::Button && one.text == name);
+                if let Some(head) = head {
+                    page.click_at(head.rect.center());
+                }
+            }
+            page
+        }
+
+        /// One frame: what stands on it, and whether the panel says it changed
+        /// anything.
+        pub(super) fn frame(&mut self, events: Vec<egui::Event>) -> (Vec<Seen>, bool) {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 3000.0));
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let (mut changed, on, draw) = (false, &mut self.on, self.draw);
+            let output = headless_frame(&self.ctx, input, |ui| changed |= draw(ui, on));
+            let update = output.platform_output.accesskit_update;
+            let nodes = update.expect("AccessKit is on").nodes;
+            let shown = nodes.iter().filter_map(|(id, node)| {
+                let at = node.bounds()?;
+                Some(Seen {
+                    id: *id,
+                    role: node.role(),
+                    by: node.labelled_by().to_vec(),
+                    text: node.label().or(node.value())?.to_owned(),
+                    rect: egui::Rect::from_min_max(centre(at.x0, at.y0), centre(at.x1, at.y1)),
+                })
+            });
+            (shown.collect(), changed)
+        }
+
+        /// What stands on it once it has settled.
+        pub(super) fn seen(&mut self) -> Vec<Seen> {
+            self.frame(Vec::new());
+            self.frame(Vec::new()).0
+        }
+
+        pub(super) fn labels(&mut self) -> Vec<String> {
+            self.seen().into_iter().map(|one| one.text).collect()
+        }
+
+        pub(super) fn shows(&mut self, label: &str) -> bool {
+            self.seen().iter().any(|one| one.text == label)
+        }
+
+        fn click_at(&mut self, at: egui::Pos2) -> bool {
+            self.frame(vec![egui::Event::PointerMoved(at), press(at, true)]);
+            self.frame(vec![press(at, false)]).1
+        }
+
+        /// Clicks the topmost thing of this name. Whether that changed anything.
+        pub(super) fn click(&mut self, label: &str) -> bool {
+            let shown = self.seen();
+            let at = shown
+                .iter()
+                .filter(|one| one.text == label)
+                .map(|one| one.rect.center())
+                .min_by(|a, b| a.y.total_cmp(&b.y));
+            let at = at.unwrap_or_else(|| {
+                let all: Vec<_> = shown.iter().map(|one| &one.text).collect();
+                panic!("no {label}: {all:?}")
+            });
+            self.click_at(at)
+        }
+
+        /// The menu with this label beside it, if there is one.
+        pub(super) fn menu(&mut self, label: &str) -> Option<Seen> {
+            let shown = self.seen();
+            let is_it = |id: &_| shown.iter().any(|one| one.id == *id && one.text == label);
+            let menu = shown.iter().find(|one| {
+                one.role == egui::accesskit::Role::ComboBox && one.by.iter().any(is_it)
+            });
+            menu.cloned()
+        }
+
+        /// Opens that menu: what came to stand on the page.
+        pub(super) fn open(&mut self, label: &str) -> Vec<Seen> {
+            let menu = self
+                .menu(label)
+                .unwrap_or_else(|| panic!("no menu {label}"));
+            let before: Vec<_> = self.seen().iter().map(|one| one.id).collect();
+            assert!(
+                !self.click_at(menu.rect.center()),
+                "opening {label} changed"
+            );
+            let mut all = self.seen();
+            all.retain(|one| !before.contains(&one.id));
+            all
+        }
+
+        fn shut(&mut self) {
+            self.frame(vec![key(egui::Key::Escape, true, egui::Modifiers::NONE)]);
+        }
+
+        /// Whether that menu offers a line or a group of this name.
+        pub(super) fn offers(&mut self, menu: &str, line: &str) -> bool {
+            let found = self.open(menu).iter().any(|one| one.text == line);
+            self.shut();
+            found
+        }
+
+        /// Picks a line of that menu, as a screen reader does, wherever in it the
+        /// line stands. Whether that changed anything.
+        pub(super) fn pick(&mut self, menu: &str, line: &str) -> bool {
+            use egui::accesskit::{Action, ActionRequest, TreeId};
+            let lines = self.open(menu);
+            let target = lines
+                .iter()
+                .find(|one| one.text == line && one.role == egui::accesskit::Role::Button)
+                .map(|one| one.id);
+            let target_node = target.unwrap_or_else(|| {
+                let all: Vec<_> = lines.iter().map(|one| &one.text).collect();
+                panic!("no {line} in {menu}: {all:?}")
+            });
+            let click = egui::Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node,
+                data: None,
+            });
+            let changed = self.frame(vec![click]).1;
+            self.shut();
+            changed
+        }
+    }
+
+    /// A long menu does not grow past its height, opens at the line that is picked,
+    /// and a click on another picks that one and shuts it.
+    #[test]
+    fn a_long_menu_opens_where_it_is_picked() {
+        let name = |at: usize| format!("line {at}");
+        let mut page = Page::new(45usize, |ui, on| {
+            let names: Vec<_> = (0..60).map(|at| format!("line {at}")).collect();
+            let lines = names.iter().zip(0..).map(|(name, at)| (name.as_str(), at));
+            let own = *on;
+            let picked = choice(ui, "which", "", vec![("", lines.collect())], |at| {
+                *at == own
+            });
+            picked.inspect(|&at| *on = at).is_some()
+        });
+        let menu = page.menu("which").expect("a menu");
+        assert_eq!(menu.text, name(45));
+        // It settles its scrolling over some frames.
+        page.open("which");
+        (0..40).for_each(|_| drop(page.frame(Vec::new())));
+        let lines = page.seen();
+        let at = |at: usize| {
+            let line = |one: &&Seen| one.text == name(at) && one.role != menu.role;
+            lines.iter().find(line).expect("a line").rect
+        };
+        let shown =
+            |rect: egui::Rect| rect.top() > menu.rect.bottom() - 1.0 && rect.bottom() < 480.0;
+        assert!(shown(at(45)), "{:?}", at(45));
+        assert!(!shown(at(0)), "{:?}", at(0));
+        assert!(page.click_at(at(44).center()));
+        assert_eq!(page.on, 44);
+        (0..20).for_each(|_| drop(page.frame(Vec::new())));
+        assert!(!page.shows(&name(0)), "it stays open");
+    }
+
+    /// The quick picks of a colour are in a menu, each by its name, and one picked
+    /// is worn; what a garment is and how far it runs are menus too.
+    #[test]
+    fn an_outfit_is_picked_from_menus() {
+        let person = AvatarRecord::new("Dressed", Archetype::default());
+        let mut page = Page::new(person, outfit_axes);
+        for style in dress::TOPS {
+            assert!(page.offers("style", style), "no {style}");
+        }
+        assert!(page.pick("style", "sweater"));
+        assert_eq!(page.on.outfit.top.style, "sweater");
+        assert!(page.pick("cut", "elbow"));
+        assert!((page.on.outfit.top.length - 0.5).abs() < 1e-6);
+        page.on.outfit.top.length = 0.61;
+        assert_eq!(page.menu("cut").expect("a menu").text, "in between");
+        let shown = page.seen();
+        let menu = shown.iter().find(|one| one.text == "presets");
+        assert!(!page.click_at(menu.expect("a menu").rect.center()));
+        assert!(page.click("grey 1.00"));
+        let colour = page.on.outfit.top.colour;
+        assert!(colour.iter().all(|c| (c - 1.0).abs() < 1e-6), "{colour:?}");
+    }
+
     #[test]
     fn throwing_the_marks_again_visits_every_layout_before_one_repeats() {
         let mut seen = vec![false; 1 << 16];
@@ -3617,10 +3794,11 @@ mod tests {
                     text.iter().any(|t| t == name)
                 );
             }
-            // And every row's label is on screen.
-            for (kind, _) in &SCALP_STYLES {
-                assert!(text.iter().any(|t| t == kind), "no {kind} row: {text:?}");
-            }
+        }
+        // And every kind of them has its word in the menu.
+        let mut page = Page::new(ScalpStyle::Crop, scalp_style);
+        for (kind, _) in &SCALP_STYLES {
+            assert!(page.offers("style", kind), "no {kind}");
         }
 
         // The facial regions' one new axis each, and a sculpted brow and
@@ -3647,34 +3825,15 @@ mod tests {
 
     #[test]
     fn a_style_off_the_middle_of_its_axis_is_still_the_one_marked_picked() {
-        // The rows used to compare whole values, so a bob at fringe 0.8 matched
+        // The picker used to compare whole values, so a bob at fringe 0.8 matched
         // no label: nothing was marked, and a click on "bob" reset the fringe to
-        // the row's 0.5. By variant, the bob is the bob wherever its axis is.
-        let mut style = symbios_avatar::ScalpStyle::Bob { fringe: 0.8 };
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        let mut selected = Vec::new();
-        for _ in 0..2 {
-            let output = headless_frame(&ctx, egui::RawInput::default(), |ui| {
-                scalp_style(ui, &mut style);
-            });
-            selected = output
-                .platform_output
-                .accesskit_update
-                .map(|update| {
-                    update
-                        .nodes
-                        .iter()
-                        // egui reports a selectable label's state as toggled.
-                        .filter(|(_, node)| node.toggled() == Some(egui::accesskit::Toggled::True))
-                        .filter_map(|(_, node)| node.label().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default();
-        }
-        assert_eq!(selected, ["bob"], "marked picked: {selected:?}");
+        // the middle. By variant, the bob is the bob wherever its axis is.
+        let own = symbios_avatar::ScalpStyle::Bob { fringe: 0.8 };
+        let mut page = Page::new(own, scalp_style);
+        assert_eq!(page.menu("style").expect("a menu").text, "bob");
+        assert!(!page.pick("style", "bob"), "it is the bob already");
         assert_eq!(
-            style,
+            page.on,
             symbios_avatar::ScalpStyle::Bob { fringe: 0.8 },
             "drawing moved the axis"
         );

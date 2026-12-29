@@ -18,13 +18,14 @@ use symbios_avatar::animal::{HEADS, TAILS_MOST, coats};
 use symbios_avatar::extras::{self, Extra, Slider};
 use symbios_avatar::plan::{Cross, WingedFamily};
 
+use super::choice::{Group, choice};
 use super::{axis, free_colour, next_marks, signed};
 
-/// Whether a family stands in a row.
+/// Whether a family stands in a group.
 type Holds = fn(Family) -> bool;
 
-/// The rows the families stand in, by what the engine says of each: a family
-/// more finds its row by itself.
+/// The groups the families stand in, by what the engine says of each: a family
+/// more finds its own by itself.
 const GROUPS: [(&str, Holds); 4] = [
     ("on four legs", |family| {
         !family.flies() && !family.is_scaled()
@@ -99,8 +100,8 @@ pub(super) fn body(ui: &mut egui::Ui, params: &mut AnimalParams) -> bool {
             params.kind().name
         ));
     }
-    changed |= family_rows(ui, params);
-    changed |= species_row(ui, params);
+    changed |= family_menu(ui, params);
+    changed |= species_menu(ui, params);
     changed |= cross(ui, params);
 
     changed |= axis(ui, "young", &mut params.traits.young, 0.0..=1.0);
@@ -172,24 +173,17 @@ fn crest(params: &AnimalParams) -> Option<&'static str> {
     }
 }
 
-/// The families in their groups, a row each. A family picked is its first
-/// species.
-fn family_rows(ui: &mut egui::Ui, params: &mut AnimalParams) -> bool {
+/// The families in their groups. A family picked is its first species.
+fn family_menu(ui: &mut egui::Ui, params: &mut AnimalParams) -> bool {
     let own = params.kind().family;
     let known = params.is_understood();
     let families = Family::all();
-    let mut picked = None;
-    for (group, holds) in GROUPS {
-        ui.horizontal_wrapped(|ui| {
-            ui.small(group);
-            for &family in families.iter().filter(|family| holds(**family)) {
-                let own = known && family == own;
-                if ui.selectable_label(own, family.name()).clicked() && !own {
-                    picked = Some(family);
-                }
-            }
-        });
-    }
+    let groups = GROUPS.map(|(group, holds)| {
+        let all = families.iter().filter(|family| holds(**family));
+        (group, all.map(|&family| (family.name(), family)).collect())
+    });
+    let own = |family: &Family| known && *family == own;
+    let picked = choice(ui, "family", "pick one", groups.into(), own);
     let Some(first) = picked.and_then(|family| family.species().next()) else {
         return false;
     };
@@ -197,19 +191,18 @@ fn family_rows(ui: &mut egui::Ui, params: &mut AnimalParams) -> bool {
     true
 }
 
-fn species_row(ui: &mut egui::Ui, params: &mut AnimalParams) -> bool {
+fn species_menu(ui: &mut egui::Ui, params: &mut AnimalParams) -> bool {
     let kind = params.kind();
     let known = params.is_understood();
-    let mut picked = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.label("species");
-        for other in kind.family.species() {
-            let own = known && other.name == kind.name;
-            if ui.selectable_label(own, other.name).clicked() && !own {
-                picked = Some(other);
-            }
-        }
-    });
+    let all = kind.family.species().map(|other| (other.name, other));
+    let own = |other: &&Species| known && other.name == kind.name;
+    let picked = choice(
+        ui,
+        "species",
+        "pick one",
+        vec![("", all.collect::<Vec<(_, &'static Species)>>())],
+        own,
+    );
     if let Some(picked) = picked {
         params.become_species(picked);
     }
@@ -220,33 +213,26 @@ fn species_row(ui: &mut egui::Ui, params: &mut AnimalParams) -> bool {
 /// starts half way.
 fn cross(ui: &mut egui::Ui, params: &mut AnimalParams) -> bool {
     let kind = params.kind();
-    let with = params.crossed().map(|(other, _)| other);
-    let others: Vec<&'static Species> = kind
-        .family
-        .species()
-        .filter(|other| other.name != kind.name)
-        .collect();
+    let with = params.crossed().map(|(other, _)| other.name);
+    let others = kind.family.species().map(|other| other.name);
+    let others: Vec<_> = others.filter(|name| *name != kind.name).collect();
     if others.is_empty() {
         return false;
     }
     let mut changed = false;
-    ui.horizontal_wrapped(|ui| {
-        ui.label("crossed with");
-        if ui.selectable_label(with.is_none(), "nothing").clicked() && with.is_some() {
-            params.cross = None;
-            changed = true;
-        }
-        for other in others {
-            let own = with.is_some_and(|with| with.name == other.name);
-            if ui.selectable_label(own, other.name).clicked() && !own {
-                params.cross = Some(Cross {
-                    with: other.name.into(),
-                    share: 0.5,
-                });
-                changed = true;
-            }
-        }
+    let lines = std::iter::once(("nothing", None))
+        .chain(others.into_iter().map(|name| (name, Some(name))))
+        .collect();
+    let picked = choice(ui, "crossed with", "", vec![("", lines)], |name| {
+        *name == with
     });
+    if let Some(other) = picked {
+        params.cross = other.map(|name| Cross {
+            with: name.into(),
+            share: 0.5,
+        });
+        changed = true;
+    }
     if with.is_some()
         && let Some(cross) = &mut params.cross
     {
@@ -394,17 +380,6 @@ pub(super) fn coat(ui: &mut egui::Ui, params: &mut AnimalParams, pieces: &[Extra
         let own = params.kind().coats;
         let worn = coats::named(&params.coat).unwrap_or(&own[0]);
         let fitting = coats::fitting(params.kind());
-        let mut row = |ui: &mut egui::Ui, label: &str, names: &[&'static str]| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(label);
-                for &name in names {
-                    if ui.selectable_label(name == worn.name, name).clicked() && name != worn.name {
-                        params.coat = name.into();
-                        changed = true;
-                    }
-                }
-            });
-        };
         let usual: Vec<_> = own.iter().map(|coat| coat.name).collect();
         // A wolf's coat has no word for a flight feather, so a bird is offered
         // the birds'. One that a record brings all the same is shown as worn.
@@ -416,8 +391,14 @@ pub(super) fn coat(ui: &mut egui::Ui, params: &mut AnimalParams, pieces: &[Extra
         if !usual.contains(&worn.name) && !others.contains(&worn.name) {
             others.insert(0, worn.name);
         }
-        row(ui, "its own", &usual);
-        row(ui, "of others", &others);
+        let group = |word, names: Vec<&'static str>| -> Group<&'static str> {
+            (word, names.into_iter().map(|name| (name, name)).collect())
+        };
+        let groups = vec![group("its own", usual), group("of others", others)];
+        if let Some(name) = choice(ui, word(cover), "", groups, |name| *name == worn.name) {
+            params.coat = name.into();
+            changed = true;
+        }
         if is_marked(&params.dressed()) {
             ui.horizontal(|ui| {
                 ui.label("where its marks lie");
@@ -627,70 +608,22 @@ mod tests {
     use symbios_avatar::animal::species;
     use symbios_avatar::{Archetype, Avatar, AvatarConfig, AvatarRecord, LockSet};
 
-    use super::super::tests::{centre, headless_frame, labels, offered, press};
+    use super::super::tests::{Page, labels, offered};
     use super::super::{ANIMAL_TRIANGLE_TARGET, extra_axes, identity, triangle_ceiling};
     use super::*;
 
-    /// Frames of an animal's body and coat with every section open.
-    struct Panel {
-        ctx: egui::Context,
-        params: AnimalParams,
+    /// An animal's body and its coat.
+    fn panel(params: AnimalParams) -> Page<AnimalParams> {
+        Page::new(params, |ui, params| {
+            let changed = body(ui, params);
+            coat(ui, params, &[]) || changed
+        })
     }
 
-    impl Panel {
-        fn of(params: AnimalParams) -> Self {
-            let ctx = egui::Context::default();
-            ctx.enable_accesskit();
-            ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
-            Self { ctx, params }
-        }
-
-        /// One frame: what stands on it and where, and whether it says it
-        /// changed anything.
-        fn frame(&mut self, events: Vec<egui::Event>) -> (Vec<(String, egui::Rect)>, bool) {
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 3000.0));
-            let input = egui::RawInput {
-                screen_rect: Some(screen),
-                events,
-                ..Default::default()
-            };
-            let (mut changed, params) = (false, &mut self.params);
-            let output = headless_frame(&self.ctx, input, |ui| {
-                changed |= body(ui, params);
-                changed |= coat(ui, params, &[]);
-            });
-            let update = output.platform_output.accesskit_update;
-            let nodes = update.expect("AccessKit is on").nodes;
-            let shown = nodes.iter().filter_map(|(_, node)| {
-                let text = node.label().or(node.value())?;
-                let at = node.bounds()?;
-                let rect = egui::Rect::from_min_max(centre(at.x0, at.y0), centre(at.x1, at.y1));
-                Some((text.to_owned(), rect))
-            });
-            (shown.collect(), changed)
-        }
-
-        /// Clicks the topmost thing of this name.
-        fn click(&mut self, label: &str) -> bool {
-            self.frame(Vec::new());
-            let (shown, _) = self.frame(Vec::new());
-            let at = shown
-                .iter()
-                .filter(|(text, _)| text == label)
-                .map(|(_, rect)| rect.center())
-                .min_by(|a, b| a.y.total_cmp(&b.y))
-                .unwrap_or_else(|| panic!("no {label}: {shown:?}"));
-            self.frame(vec![egui::Event::PointerMoved(at), press(at, true)]);
-            self.frame(vec![press(at, false)]).1
-        }
-
-        fn shows(&mut self, label: &str) -> bool {
-            self.frame(Vec::new());
-            self.frame(Vec::new())
-                .0
-                .iter()
-                .any(|(text, _)| text == label)
-        }
+    /// An animal's extras.
+    fn worn(own: AnimalParams) -> Page<AvatarRecord> {
+        let record = AvatarRecord::new("Worn", Archetype::Animal(own));
+        Page::new(record, extra_axes)
     }
 
     /// An animal with every axis off its species' and every colour its own.
@@ -754,18 +687,18 @@ mod tests {
             let Archetype::Animal(own) = record.archetype else {
                 panic!("an animal");
             };
-            let mut panel = Panel::of(own.clone());
+            let mut panel = panel(own.clone());
             for _ in 0..4 {
                 assert!(!panel.frame(Vec::new()).1, "a frame said it changed");
             }
-            assert_eq!(panel.params, own);
+            assert_eq!(panel.on, own);
         }
     }
 
     /// Every axis on the page has its slider, by the name it is known by.
     #[test]
     fn every_axis_of_an_animal_is_offered() {
-        let mut panel = Panel::of(fiddled());
+        let mut panel = panel(fiddled());
         for label in [
             "young",
             "size",
@@ -791,28 +724,30 @@ mod tests {
             assert!(panel.shows(label), "no {label}");
         }
         for species in Family::Dogs.species() {
-            assert!(panel.shows(species.name), "no {}", species.name);
+            let name = species.name;
+            assert!(panel.offers("species", name), "no {name}");
         }
         for coat in coats::fitting(&species::CORGI) {
-            assert!(panel.shows(coat.name), "no {}", coat.name);
+            assert!(panel.offers("coat", coat.name), "no {}", coat.name);
         }
     }
 
-    /// The families stand in rows by what they are, each family in the one that is its by
-    /// what the engine says of it, and none in two or in none.
+    /// The families stand in groups by what they are, each family in the one that is its
+    /// by what the engine says of it, and none in two or in none.
     #[test]
-    fn every_family_stands_in_one_row_and_is_picked_there() {
+    fn every_family_stands_in_one_group_and_is_picked_there() {
         for family in Family::all() {
             let rows = GROUPS.iter().filter(|(_, holds)| holds(family)).count();
             assert_eq!(rows, 1, "{}", family.name());
         }
-        let mut panel = Panel::of(AnimalParams::default());
+        let mut panel = panel(AnimalParams::default());
         for (group, _) in GROUPS {
-            assert!(panel.shows(group), "no row {group}");
+            assert!(panel.offers("family", group), "no {group}");
         }
         for family in Family::all().into_iter().rev() {
-            assert!(panel.click(family.name()), "{}", family.name());
-            assert_eq!(panel.params.kind().family, family);
+            let name = family.name();
+            assert!(panel.pick("family", name), "{name}");
+            assert_eq!(panel.on.kind().family, family);
         }
     }
 
@@ -821,7 +756,7 @@ mod tests {
     #[test]
     fn a_bird_is_offered_a_bird_s_sliders() {
         let bird = |name: &str| {
-            Panel::of(AnimalParams::of(
+            panel(AnimalParams::of(
                 species::named(name).expect("a species of this name"),
             ))
         };
@@ -847,16 +782,16 @@ mod tests {
         }
         // It is offered the birds' coats and nobody else's, and one it wears all
         // the same is shown.
-        assert!(owl.shows(coats::fitting(owl.params.kind())[0].name));
-        assert!(!owl.shows(coats::MERLE.name));
-        owl.params.coat = coats::MERLE.name.into();
+        assert!(owl.offers("plumage", coats::fitting(owl.on.kind())[0].name));
+        assert!(!owl.offers("plumage", coats::MERLE.name));
+        owl.on.coat = coats::MERLE.name.into();
         assert!(owl.shows(coats::MERLE.name));
     }
 
     #[test]
     fn a_bat_is_offered_what_a_beast_is() {
         let bat = species::named("fruit bat").expect("a bat");
-        let mut panel = Panel::of(AnimalParams::of(bat));
+        let mut panel = panel(AnimalParams::of(bat));
         for label in ["muzzle", "ears", "fur", "coat", "heads", "tails"] {
             assert!(panel.shows(label), "no {label}");
         }
@@ -868,7 +803,7 @@ mod tests {
     #[test]
     fn a_scaled_animal_is_offered_what_it_has() {
         for species in species::scaled() {
-            let mut panel = Panel::of(AnimalParams::of(species));
+            let mut panel = panel(AnimalParams::of(species));
             let smooth = species.family == Family::Salamanders;
             let (word, not) = if smooth {
                 ("skin", "scales")
@@ -899,7 +834,7 @@ mod tests {
             ("qilin", "coat"),
         ] {
             let own = AnimalParams::of(species::named(name).expect("a species"));
-            let mut panel = Panel::of(own);
+            let mut panel = panel(own);
             for label in ["coat", "skin", "plumage", "scales"] {
                 assert_eq!(panel.shows(label), label == word, "{label} on a {name}");
             }
@@ -1174,14 +1109,14 @@ mod tests {
     /// that they do not grow there.
     #[test]
     fn a_piece_that_does_not_grow_there_is_kept_and_said() {
-        let mut panel = Extras::of(AnimalParams::of(species::named("gecko").expect("a gecko")));
-        assert!(!panel.labels().iter().any(|label| label == "+ Whiskers"));
-        panel.record.extras = vec![Extra::new("whiskers", "fan")];
+        let mut panel = worn(AnimalParams::of(species::named("gecko").expect("a gecko")));
+        assert!(panel.offers("put on", "Horns") && !panel.offers("put on", "Whiskers"));
+        panel.on.extras = vec![Extra::new("whiskers", "fan")];
         let shown = panel.labels();
         let said = |label: &String| label.contains("does not grow on this animal");
         assert!(shown.iter().any(said), "{shown:?}");
-        panel.click("take off");
-        assert!(panel.record.extras.is_empty());
+        assert!(panel.click("take off"));
+        assert!(panel.on.extras.is_empty());
     }
 
     /// The button that lays marks anew is there where it does something, for
@@ -1209,7 +1144,7 @@ mod tests {
     fn what_flies_is_offered_no_extras() {
         for name in ["raven", "fruit bat", "sugar glider"] {
             let own = AnimalParams::of(species::named(name).expect("a species"));
-            let mut panel = Extras::of(own);
+            let mut panel = worn(own);
             let shown: Vec<String> = panel.labels();
             assert!(shown.iter().any(|label| label == "extras"), "{name}");
             assert!(
@@ -1218,11 +1153,11 @@ mod tests {
                     .any(|label| label.contains("animal that flies")),
                 "{name}: {shown:?}"
             );
-            assert!(!shown.iter().any(|label| label.starts_with("+ ")), "{name}");
+            assert!(panel.menu("put on").is_none(), "{name}");
             assert!(!shown.iter().any(|label| label.starts_with("take off")));
-            panel.record.extras = vec![Extra::new("horns", "ram")];
-            panel.click("take off the 1 it carries");
-            assert!(panel.record.extras.is_empty(), "{name}");
+            panel.on.extras = vec![Extra::new("horns", "ram")];
+            assert!(panel.click("take off the 1 it carries"));
+            assert!(panel.on.extras.is_empty(), "{name}");
         }
     }
 
@@ -1231,32 +1166,22 @@ mod tests {
         let mut own = AnimalParams::of(&species::GREY_WOLF);
         own.traits.legs = -0.5;
         let traits = own.traits;
-        let mut panel = Panel::of(own);
-        assert!(panel.click(species::CORGI.name));
-        assert_eq!(panel.params.species, species::CORGI.name);
-        assert_eq!(panel.params.traits, traits);
+        let mut panel = panel(own);
+        assert!(panel.pick("species", species::CORGI.name));
+        assert_eq!(panel.on.species, species::CORGI.name);
+        assert_eq!(panel.on.traits, traits);
     }
 
     #[test]
     fn a_cross_goes_on_half_way_and_comes_off_again() {
-        let mut panel = Panel::of(AnimalParams::of(&species::THREE_HEADS));
+        let mut panel = panel(AnimalParams::of(&species::THREE_HEADS));
         assert!(!panel.shows("how far"));
-        // The species' own row stands above the row it is crossed from: the
-        // lower one of the two is meant.
-        let (shown, _) = panel.frame(Vec::new());
-        let at = shown
-            .iter()
-            .filter(|(text, _)| text == species::RED_FOX.name)
-            .map(|(_, rect)| rect.center())
-            .max_by(|a, b| a.y.total_cmp(&b.y))
-            .expect("a fox to cross with");
-        panel.frame(vec![egui::Event::PointerMoved(at), press(at, true)]);
-        assert!(panel.frame(vec![press(at, false)]).1);
-        let (other, share) = panel.params.crossed().expect("a cross");
+        assert!(panel.pick("crossed with", species::RED_FOX.name));
+        let (other, share) = panel.on.crossed().expect("a cross");
         assert_eq!((other.name, share), (species::RED_FOX.name, 0.5));
         assert!(panel.shows("how far"));
-        assert!(panel.click("nothing"));
-        assert_eq!(panel.params.cross, None);
+        assert!(panel.pick("crossed with", "nothing"));
+        assert_eq!(panel.on.cross, None);
     }
 
     /// As many heads as the species has is stored as none of its own, so the
@@ -1271,34 +1196,34 @@ mod tests {
         };
         assert!(!frame(&mut stored));
         assert_eq!(stored, 0);
-        let mut panel = Panel::of(AnimalParams {
+        let mut panel = panel(AnimalParams {
             heads: 5,
             ..AnimalParams::of(&species::THREE_HEADS)
         });
-        assert!(panel.click(species::GREY_WOLF.name));
-        assert_eq!(panel.params.heads, 0);
+        assert!(panel.pick("species", species::GREY_WOLF.name));
+        assert_eq!(panel.on.heads, 0);
     }
 
     #[test]
     fn a_coat_of_another_species_is_put_on_and_its_colour_goes_back() {
-        let mut panel = Panel::of(AnimalParams::default());
-        assert!(panel.click(coats::RED_FOX.name));
-        assert_eq!(panel.params.coat, coats::RED_FOX.name);
-        panel.params.colours.ground = Some([0.1, 0.2, 0.3]);
+        let mut panel = panel(AnimalParams::default());
+        assert!(panel.pick("coat", coats::RED_FOX.name));
+        assert_eq!(panel.on.coat, coats::RED_FOX.name);
+        panel.on.colours.ground = Some([0.1, 0.2, 0.3]);
         assert!(panel.click("the coat's"));
-        assert_eq!(panel.params.colours.ground, None);
+        assert_eq!(panel.on.colours.ground, None);
     }
 
     #[test]
     fn a_coats_marks_are_laid_anew_and_put_back() {
-        let mut panel = Panel::of(AnimalParams::of(&species::COW));
+        let mut panel = panel(AnimalParams::of(&species::COW));
         assert!(!panel.shows("as the coat is shown"));
         assert!(panel.click("lay them anew"));
-        let first = panel.params.marks;
+        let first = panel.on.marks;
         assert!(panel.click("lay them anew"));
-        assert!(first != 0 && panel.params.marks != first);
+        assert!(first != 0 && panel.on.marks != first);
         assert!(panel.click("as the coat is shown"));
-        assert_eq!(panel.params.marks, 0);
+        assert_eq!(panel.on.marks, 0);
     }
 
     /// A species of a newer build keeps its name until another is picked, and
@@ -1309,13 +1234,13 @@ mod tests {
             species: "snark".into(),
             ..AnimalParams::default()
         };
-        let mut panel = Panel::of(own);
+        let mut panel = panel(own);
         let (shown, changed) = panel.frame(Vec::new());
         assert!(!changed);
-        assert!(shown.iter().any(|(text, _)| text.contains("snark")));
-        assert_eq!(panel.params.species, "snark");
-        assert!(panel.click(species::GREY_WOLF.name));
-        assert_eq!(panel.params.species, species::GREY_WOLF.name);
+        assert!(shown.iter().any(|one| one.text.contains("snark")));
+        assert_eq!(panel.on.species, "snark");
+        assert!(panel.pick("species", species::GREY_WOLF.name));
+        assert_eq!(panel.on.species, species::GREY_WOLF.name);
     }
 
     /// Of the sections every body has, an animal is offered those it uses, and
@@ -1349,84 +1274,25 @@ mod tests {
         }
     }
 
-    /// Frames of an animal's extras with the section open.
-    struct Extras {
-        ctx: egui::Context,
-        record: AvatarRecord,
-    }
-
-    impl Extras {
-        fn of(own: AnimalParams) -> Self {
-            let ctx = egui::Context::default();
-            ctx.enable_accesskit();
-            ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
-            let record = AvatarRecord::new("Worn", Archetype::Animal(own));
-            Self { ctx, record }
-        }
-
-        /// One frame: what stands on it and where, and whether it says it changed
-        /// anything.
-        fn frame(&mut self, events: Vec<egui::Event>) -> (Vec<(String, egui::Rect)>, bool) {
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 3000.0));
-            let input = egui::RawInput {
-                screen_rect: Some(screen),
-                events,
-                ..Default::default()
-            };
-            let (mut changed, record) = (false, &mut self.record);
-            let output = headless_frame(&self.ctx, input, |ui| {
-                changed |= extra_axes(ui, record);
-            });
-            let nodes = output.platform_output.accesskit_update.expect("on").nodes;
-            let shown = nodes.iter().filter_map(|(_, node)| {
-                let at = node.bounds()?;
-                let text = node.label().or(node.value())?;
-                let rect = egui::Rect::from_min_max(centre(at.x0, at.y0), centre(at.x1, at.y1));
-                Some((text.to_owned(), rect))
-            });
-            (shown.collect(), changed)
-        }
-
-        fn labels(&mut self) -> Vec<String> {
-            self.frame(Vec::new());
-            let (shown, _) = self.frame(Vec::new());
-            shown.into_iter().map(|(text, _)| text).collect()
-        }
-
-        /// Clicks the topmost thing of this name, which has to change the record.
-        fn click(&mut self, label: &str) {
-            self.frame(Vec::new());
-            let (shown, _) = self.frame(Vec::new());
-            let at = shown
-                .iter()
-                .filter(|(text, _)| text == label)
-                .map(|(_, rect)| rect.center())
-                .min_by(|a, b| a.y.total_cmp(&b.y))
-                .unwrap_or_else(|| panic!("no {label}: {shown:?}"));
-            self.frame(vec![egui::Event::PointerMoved(at), press(at, true)]);
-            assert!(self.frame(vec![press(at, false)]).1, "{label}");
-        }
-    }
-
     /// What a species is born with can be changed, taken away and given back;
     /// a record says nothing of it until then.
     #[test]
     fn what_it_is_born_with_is_changed_taken_away_and_given_back() {
-        let mut panel = Extras::of(AnimalParams::of(&species::UNICORN));
+        let mut panel = worn(AnimalParams::of(&species::UNICORN));
         // The horn stands first of what a unicorn is born with.
         let horn = &species::UNICORN.born[0];
-        panel.click("take away");
-        assert_eq!(panel.record.extras, [Extra::new(horn.kind, extras::NONE)]);
-        panel.click("give back");
-        assert!(panel.record.extras.is_empty());
-        panel.click("change");
-        assert_eq!(panel.record.extras, [horn.extra()]);
-        panel.click("take off");
-        assert_eq!(panel.record.extras, [Extra::new(horn.kind, extras::NONE)]);
-        panel.click("give back");
-        panel.click("change");
-        panel.click("as it was born");
-        assert!(panel.record.extras.is_empty());
+        assert!(panel.click("take away"));
+        assert_eq!(panel.on.extras, [Extra::new(horn.kind, extras::NONE)]);
+        assert!(panel.click("give back"));
+        assert!(panel.on.extras.is_empty());
+        assert!(panel.click("change"));
+        assert_eq!(panel.on.extras, [horn.extra()]);
+        assert!(panel.click("take off"));
+        assert_eq!(panel.on.extras, [Extra::new(horn.kind, extras::NONE)]);
+        assert!(panel.click("give back"));
+        assert!(panel.click("change"));
+        assert!(panel.click("as it was born"));
+        assert!(panel.on.extras.is_empty());
     }
 
     /// A body drawn for a species stays under the ceiling the readout names, on

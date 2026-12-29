@@ -125,6 +125,10 @@ pub struct Drive {
     /// classification, because what counts as deep is a fact about the world
     /// rather than about the body.
     pub swimming: bool,
+    /// How far under the water a swimming body is, `0` at the surface to `1` well
+    /// below it (engine #587). Read on a bird alone, which floats at its own line
+    /// (the engine's `Rig::waterline`) and dives below it.
+    pub under: f32,
     /// A gesture asked for, by the name the engine's roster knows it as.
     ///
     /// **Taken by the drive**, so setting it is a request that fires once and a
@@ -204,6 +208,7 @@ impl Default for Drive {
             facing: 0.0,
             heading: None,
             swimming: false,
+            under: 0.0,
             gesture: None,
             hold: Hold::None,
             showing: None,
@@ -375,6 +380,7 @@ fn inputs_of<'a>(
         facing: drive.facing,
         heading: drive.heading,
         swimming: drive.swimming,
+        under: drive.under,
         gesture,
         hold: drive.hold,
         showing: drive.showing,
