@@ -228,6 +228,9 @@ impl GroundPatch {
     #[must_use]
     pub fn reach(rig: &Rig) -> Option<Rect> {
         let stance = Self::stance(rig)?;
+        if let Some(crawl) = &rig.crawl {
+            return Some(stance.inflate(crawl.reach));
+        }
         let reach = rig
             .ground_contacts()
             .into_iter()
@@ -242,19 +245,28 @@ impl GroundPatch {
     ///
     /// The footprint a consumer asks about when it wants to know whether a
     /// body is standing on a surface, rather than where its feet might go.
+    /// An insect's or a spider's are the tips of its legs, which its rig keeps by
+    /// themselves ([`Rig::crawl`]).
+    ///
     /// [`None`] for a body that stands on nothing.
     #[must_use]
     pub fn stance(rig: &Rig) -> Option<Rect> {
-        rig.ground_contacts()
-            .into_iter()
-            .flat_map(|limb| rig.extremity_joints(limb))
-            .map(|joint| {
-                let at = rig.joints[joint].position;
-                Vec2::new(at.x, at.z)
-            })
-            .fold(None, |held: Option<Rect>, at| {
-                Some(held.map_or(Rect::from_corners(at, at), |held| held.union_point(at)))
-            })
+        let on_the_floor = |at: Vec3| Vec2::new(at.x, at.z);
+        let soles: Vec<Vec2> = match &rig.crawl {
+            Some(crawl) => {
+                let tips = crawl.legs.iter().flatten().map(|leg| leg.tip);
+                tips.map(on_the_floor).collect()
+            }
+            None => rig
+                .ground_contacts()
+                .into_iter()
+                .flat_map(|limb| rig.extremity_joints(limb))
+                .map(|joint| on_the_floor(rig.joints[joint].position))
+                .collect(),
+        };
+        soles.into_iter().fold(None, |held: Option<Rect>, at| {
+            Some(held.map_or(Rect::from_corners(at, at), |held| held.union_point(at)))
+        })
     }
 
     /// The grid's first sample - its smallest `x` and `z` - in the body's

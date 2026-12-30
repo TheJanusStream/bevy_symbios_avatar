@@ -1219,14 +1219,21 @@ pub fn face_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
 /// Drawn for a person, and for an animal with what fits one: there what its
 /// species is born with stands first, to be changed or taken away. **An animal
 /// that flies by birth is offered none** (`Family::flies`): the engine grows
-/// nothing on a bird, and a bat's own wings are where the others would go. Its
+/// nothing on a bird, and a bat's own wings are where the others would go. Nor is
+/// an insect or a spider (`Family::is_shelled`), on whose shell nothing grows. Their
 /// section says so in one line, with the way to be rid of pieces the record
 /// brings from a body that wore some.
 pub fn extra_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
-    if let Archetype::Animal(params) = &record.archetype
-        && params.kind().family.flies()
-    {
-        return no_extras(ui, &mut record.extras);
+    if let Archetype::Animal(params) = &record.archetype {
+        let family = params.kind().family;
+        if family.flies() {
+            let why = "Nothing is put on an animal that flies: it has what it was born with.";
+            return no_extras(ui, why, &mut record.extras);
+        }
+        if family.is_shelled() {
+            let why = "Nothing is put on an insect or a spider: it has what it was born with.";
+            return no_extras(ui, why, &mut record.extras);
+        }
     }
     // Whose they are, for what grows on one animal and not on another.
     let on = match &record.archetype {
@@ -1268,12 +1275,12 @@ pub fn extra_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
     changed
 }
 
-/// What stands in the catalogue's place on an animal that flies. Whether what it
-/// carried was taken off.
-fn no_extras(ui: &mut egui::Ui, worn: &mut Vec<Extra>) -> bool {
+/// What stands in the catalogue's place on an animal that nothing is put on, and
+/// `why`. Whether what it carried was taken off.
+fn no_extras(ui: &mut egui::Ui, why: &str, worn: &mut Vec<Extra>) -> bool {
     let mut changed = false;
     egui::CollapsingHeader::new("extras").show(ui, |ui| {
-        ui.small("Nothing is put on an animal that flies: it has what it was born with.");
+        ui.small(why);
         // A person's horns stay on the record of the bat it became, and the
         // engine draws them there.
         let carried = worn.iter().filter(|piece| piece.style != extras::NONE);
@@ -1910,9 +1917,9 @@ fn flank_style(ui: &mut egui::Ui, style: &mut symbios_avatar::FlankStyle) -> boo
 }
 
 /// What the body is wearing: a top, what goes over it, trousers and shoes, and
-/// what is on its hands and round its neck. Each is a style, its colours, a length
-/// and a fit where it has them, and optionally a texture (symbios-avatar #354,
-/// #568, #591).
+/// what is on its hands, round its neck and on its head. Each is a style, its
+/// colours, a length and a fit where it has them, and optionally a texture
+/// (symbios-avatar #354, #568, #591, #602).
 ///
 /// One nested header per garment, the hair section's shape and for its
 /// reason: a texture's own panel is a dozen controls, and two of them open at
@@ -1924,10 +1931,11 @@ pub fn outfit_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
     if !record.archetype.anatomy().human_trunk() {
         return false;
     }
+    let unseen = hat_unseen(&record.extras);
     let outfit = &mut record.outfit;
     let mut changed = false;
     egui::CollapsingHeader::new("outfit").show(ui, |ui| {
-        let slots: [(&str, &mut GarmentParams, &[&str], Option<Lengths>); 6] = [
+        let slots: [(&str, &mut GarmentParams, &[&str], Option<Lengths>); 7] = [
             (
                 "top",
                 &mut outfit.top,
@@ -1949,16 +1957,36 @@ pub fn outfit_axes(ui: &mut egui::Ui, record: &mut AvatarRecord) -> bool {
             ("shoes", &mut outfit.shoes, &dress::SHOES, None),
             ("hands", &mut outfit.hands, &dress::HANDS, None),
             ("neck", &mut outfit.neck, &dress::NECKS, None),
+            ("head", &mut outfit.head, &dress::HEADS, None),
         ];
         for (name, worn, choices, lengths) in slots {
             // A shoe has the size of its foot.
             let fits = name != "shoes";
             changed |= zone(ui, name, |ui| {
-                garment(ui, name, worn, choices, lengths, fits)
+                let changed = garment(ui, name, worn, choices, lengths, fits);
+                if let ("head", Some(why)) = (name, unseen)
+                    && worn.style != dress::NONE
+                {
+                    ui.small(why);
+                }
+                changed
             });
         }
     });
     changed
+}
+
+/// Why a hat of the outfit is not to be seen, where something among the extras
+/// takes its place: the engine keeps it on the record and does not draw it.
+fn hat_unseen(extras: &[symbios_avatar::Extra]) -> Option<&'static str> {
+    let has = |kind: &str| extras.iter().any(|piece| piece.kind == kind);
+    if has("flames") {
+        Some("kept, and not worn while the head burns")
+    } else if has("crown") {
+        Some("kept, and not worn while there is a crown on the head")
+    } else {
+        None
+    }
 }
 
 /// How far a garment may run, and the lengths that have names of their own.
@@ -2685,7 +2713,7 @@ mod tests {
                 out.push((named(of, &format!("{what} {channel}")), *share));
             }
         };
-        // The outfit (symbios-avatar #354, #568, #591): six garments of a colour
+        // The outfit (symbios-avatar #354, #568, #591, #602): seven garments of a colour
         // and a second one if somebody chose it. Three have a length, and all but
         // the shoes sit tight or loose.
         let outfit = &record.outfit;
@@ -2696,6 +2724,7 @@ mod tests {
             ("shoes", &outfit.shoes),
             ("hands", &outfit.hands),
             ("neck", &outfit.neck),
+            ("head", &outfit.head),
         ];
         for (name, garment) in slots {
             colour(name, "colour", Some(garment.colour));
@@ -2998,6 +3027,8 @@ mod tests {
         record.outfit.hands.colour = [0.363_63, 0.111_11, 0.777_77];
         record.outfit.neck.style = "scarf".to_owned();
         record.outfit.neck.colour = [0.141_41, 0.888_88, 0.323_23];
+        record.outfit.head.style = "felt".to_owned();
+        record.outfit.head.colour = [0.565_65, 0.232_32, 0.898_98];
         let outfit = &mut record.outfit;
         for (garment, fit) in [
             (&mut outfit.top, 0.434_34),
@@ -3005,6 +3036,7 @@ mod tests {
             (&mut outfit.trousers, 0.989_89),
             (&mut outfit.hands, -0.121_21),
             (&mut outfit.neck, 0.232_32),
+            (&mut outfit.head, 0.343_43),
         ] {
             garment.fit = fit;
         }
@@ -3119,10 +3151,13 @@ mod tests {
         // **162 -> 173** (symbios-avatar #591): what is on the hands and round the
         // neck, a colour each, and how tight the five garments sit that are no
         // shoes.
+        //
+        // **173 -> 177** (symbios-avatar #602): what is on the head, a colour and
+        // a size.
         let record = fiddled();
         let listed = axes(&record).len();
         assert_eq!(
-            listed, 173,
+            listed, 177,
             "the panel's coverage list names {listed} axes; if a record field \
              was added or removed, add it to `axes` and `fiddled` and correct \
              this count"
@@ -3397,7 +3432,7 @@ mod tests {
             let mut page = Self { ctx, on, draw };
             // `Memory::set_everything_is_visible` would open the menus too.
             for name in [
-                "coat", "plumage", "scales", "skin", "extras", "outfit", "top",
+                "coat", "plumage", "scales", "skin", "shell", "extras", "outfit", "top",
             ] {
                 let head = page
                     .seen()
@@ -3587,6 +3622,42 @@ mod tests {
         assert!(page.click("grey 1.00"));
         let colour = page.on.outfit.top.colour;
         assert!(colour.iter().all(|c| (c - 1.0).abs() < 1e-6), "{colour:?}");
+    }
+
+    /// Whatever the engine has for a head is in the menu of its own, and a hat that
+    /// a crown keeps off says so.
+    #[test]
+    fn a_hat_is_picked_from_its_own_menu() {
+        let person = AvatarRecord::new("Hatted", Archetype::default());
+        let mut page = Page::new(person, |ui: &mut egui::Ui, record: &mut AvatarRecord| {
+            let unseen = hat_unseen(&record.extras);
+            let changed = garment(
+                ui,
+                "head",
+                &mut record.outfit.head,
+                &dress::HEADS,
+                None,
+                true,
+            );
+            unseen.map(|why| ui.small(why));
+            changed
+        });
+        for style in dress::HEADS {
+            assert!(page.offers("style", style), "no {style}");
+        }
+        assert!(
+            !page.shows("tight to baggy"),
+            "nothing to size on a bare head"
+        );
+        assert!(page.pick("style", "beret"));
+        assert_eq!(page.on.outfit.head.style, "beret");
+        assert!(page.shows("tight to baggy"));
+        assert!(hat_unseen(&page.on.extras).is_none());
+        for (kind, style) in [("crown", ""), ("flames", "")] {
+            page.on.extras = vec![symbios_avatar::Extra::new(kind, style)];
+            let why = hat_unseen(&page.on.extras).expect("a reason");
+            assert!(page.shows(why), "{why}");
+        }
     }
 
     #[test]

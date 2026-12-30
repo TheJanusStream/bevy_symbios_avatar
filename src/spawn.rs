@@ -1947,6 +1947,9 @@ mod tests {
                 .collect();
             let born = ["wings", "horns", "antlers"];
             let born = species.born.iter().any(|own| born.contains(&own.kind));
+            // A flying reptile's are the skin of its arms.
+            let born =
+                born || species.family == symbios_avatar::animal::species::Family::FlyingReptiles;
             assert_eq!(!worn.is_empty(), born, "{name}");
             for (_, mesh, material) in worn {
                 assert!(material.double_sided && material.cull_mode.is_none());

@@ -1,6 +1,6 @@
 [package]
 name = "bevy_symbios_avatar"
-version = "0.35.0"
+version = "0.36.0"
 edition = "2024"
 authors = ["Janus"]
 description = "Bevy integration for parametric avatars on atproto."
@@ -179,7 +179,11 @@ bevy = { version = "0.20", default-features = false, features = [
 # **0.32 for a wardrobe of sixty**: something on the hands and round the neck
 # (`OutfitParams::hands`, `neck`), and every garment from tight to baggy
 # (`GarmentParams::fit`). Breaking for a 0.x crate.
-symbios-avatar = "0.32"
+#
+# **0.33 for dinosaurs, insects and spiders, and hats**: 129 species, a rig's
+# `crawl` for what goes on six legs or eight, `Flier::Insect`, and
+# `OutfitParams::head`. Breaking for a 0.x crate.
+symbios-avatar = "0.33"
 
 # The first dependency beyond bevy and the engine, and it is deliberate rather
 # than accidental. Judging a body off-line is a slow loop — change a constant,

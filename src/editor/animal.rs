@@ -26,13 +26,17 @@ type Holds = fn(Family) -> bool;
 
 /// The groups the families stand in, by what the engine says of each: a family
 /// more finds its own by itself.
-const GROUPS: [(&str, Holds); 4] = [
+const GROUPS: [(&str, Holds); 6] = [
     ("on four legs", |family| {
-        !family.flies() && !family.is_scaled()
+        !family.flies() && !family.is_scaled() && !family.is_shelled()
     }),
-    ("with scales", Family::is_scaled),
+    ("with scales", |family| {
+        family.is_scaled() && !family.is_dinosaur()
+    }),
+    ("dinosaurs", Family::is_dinosaur),
     ("birds", Family::is_bird),
     ("bats and gliders", |family| family.webbed().is_some()),
+    ("insects and spiders", Family::is_shelled),
 ];
 
 /// What the panel calls the cover of an animal, which its section has for a name.
@@ -45,6 +49,7 @@ fn word(cover: Covering) -> &'static str {
         Covering::Feathers => "plumage",
         Covering::Scales => "scales",
         Covering::Skin => "skin",
+        Covering::Shell => "shell",
     }
 }
 
@@ -108,9 +113,10 @@ pub(super) fn body(ui: &mut egui::Ui, params: &mut AnimalParams) -> bool {
     for (name, value) in sliders(params) {
         changed |= signed(ui, name, value);
     }
-    // A bird is built with the one head and the one tail it has.
+    // A bird, an insect and a spider are built with the one head and the one tail
+    // they have.
     let own = params.kind();
-    if !own.family.is_bird() {
+    if !own.family.is_bird() && !own.family.is_shelled() {
         changed |= count(ui, "heads", &mut params.heads, own.heads, HEADS);
         changed |= count(ui, "tails", &mut params.tails, own.tails, TAILS_MOST);
     }
@@ -122,15 +128,25 @@ pub(super) fn body(ui: &mut egui::Ui, params: &mut AnimalParams) -> bool {
 /// On a bird `muzzle` is its beak and `ears` the feathers that stand off its
 /// head, or off its neck where it has none on its head; a bird with neither has
 /// no slider for them. What has scales or a salamander's skin has no ear that
-/// stands off its head, and no hair.
+/// stands off its head, and no hair. On an insect or a spider five of them mean a
+/// part of its own, and the engine has the words for those
+/// ([`Bug::words`](symbios_avatar::animal::bug::Bug::words)).
 fn sliders(params: &mut AnimalParams) -> Vec<(&'static str, &mut f32)> {
     let kind = params.kind();
     let bird = kind.bird.is_some();
-    let fullness = fullness(kind.covering());
-    let ears = if bird {
-        crest(params)
+    // The animal's and not the species': a cross has the parts of the nearer.
+    let bug = params.animal().bug.map(|bug| bug.words());
+    let (neck, muzzle, ears, tail, fullness) = if let Some(own) = bug {
+        (own.neck, own.muzzle, own.ears, own.tail, own.fur)
     } else {
-        kind.scaled.is_none().then_some("ears")
+        let muzzle = if bird { "beak" } else { "muzzle" };
+        let ears = if bird {
+            crest(params)
+        } else {
+            kind.scaled.is_none().then_some("ears")
+        };
+        let fullness = fullness(kind.covering());
+        ("neck", Some(muzzle), ears, "tail", fullness)
     };
     let traits = &mut params.traits;
     let mut all = vec![
@@ -138,15 +154,17 @@ fn sliders(params: &mut AnimalParams) -> Vec<(&'static str, &mut f32)> {
         ("stout", &mut traits.heft),
         ("long", &mut traits.long),
         ("legs", &mut traits.legs),
-        ("neck", &mut traits.neck),
+        (neck, &mut traits.neck),
         ("head", &mut traits.head),
-        (if bird { "beak" } else { "muzzle" }, &mut traits.muzzle),
-        ("eyes", &mut traits.eyes),
     ];
+    if let Some(muzzle) = muzzle {
+        all.push((muzzle, &mut traits.muzzle));
+    }
+    all.push(("eyes", &mut traits.eyes));
     if let Some(ears) = ears {
         all.push((ears, &mut traits.ears));
     }
-    all.push(("tail", &mut traits.tail));
+    all.push((tail, &mut traits.tail));
     if let Some(fullness) = fullness {
         all.push((fullness, &mut traits.fur));
     }
@@ -433,6 +451,9 @@ fn colours<'a>(params: &'a mut AnimalParams, worn: &[Extra]) -> Vec<Choice<'a>> 
     let lent = lent(kind, worn);
     let [ground, warm, bare] = if family.is_bird() {
         ["most of it", "second colour", "legs and bare skin"]
+    } else if family.is_shelled() {
+        // Which of them is on the most of it is another on a ladybird than on a wasp.
+        ["first colour", "second colour", "third colour"]
     } else if kind.scaled.is_some() {
         ["most of it", "second colour", "lips and lids"]
     } else if family.flies() {
@@ -460,8 +481,8 @@ fn colours<'a>(params: &'a mut AnimalParams, worn: &[Extra]) -> Vec<Choice<'a>> 
 /// the leather wings of a scaled body in the dark one and the second. Not a piece
 /// with a colour of its own.
 fn lent(kind: &Species, worn: &[Extra]) -> Vec<Ink> {
-    // Nothing is put on a bird.
-    if kind.bird.is_some() {
+    // Nothing is put on a bird, nor on what has its bones outside.
+    if kind.bird.is_some() || kind.bug.is_some() {
         return Vec::new();
     }
     let taken = |own: &Born| worn.iter().any(|piece| piece.kind == own.kind);
@@ -498,6 +519,8 @@ fn lent(kind: &Species, worn: &[Extra]) -> Vec<Ink> {
 fn shows(coat: &Coat, kind: &Species, ink: Ink) -> bool {
     let family = kind.family;
     let always = match ink {
+        // On a shell nothing has a colour but by its coat.
+        _ if family.is_shelled() => ink == Ink::Ground,
         // What there is where nothing else lies, and bare skin, which is on all.
         Ink::Ground | Ink::Leather => true,
         // In every mane and at the end of many a tail.
@@ -804,7 +827,7 @@ mod tests {
     fn a_scaled_animal_is_offered_what_it_has() {
         for species in species::scaled() {
             let mut panel = panel(AnimalParams::of(species));
-            let smooth = species.family == Family::Salamanders;
+            let smooth = species.covering() == Covering::Skin;
             let (word, not) = if smooth {
                 ("skin", "scales")
             } else {
@@ -815,6 +838,44 @@ mod tests {
             }
             for label in [not, "coat", "ears", "fur", "nose and lips"] {
                 assert!(!panel.shows(label), "{label} on a {}", species.name);
+            }
+        }
+    }
+
+    /// An insect or a spider is asked for what it has, by the engine's words for it:
+    /// its feelers and no ears, and one head.
+    #[test]
+    fn what_has_a_shell_is_offered_its_own_parts() {
+        for species in species::bugs() {
+            let own = AnimalParams::of(species);
+            let words = species.bug.expect("a bug").words();
+            let mut panel = panel(own);
+            let name = species.name;
+            let cover = word(species.covering());
+            let has = [
+                Some(cover),
+                Some(words.neck),
+                words.muzzle,
+                words.ears,
+                Some(words.tail),
+                words.fur,
+                Some("legs"),
+                Some("eyes"),
+                Some("first colour"),
+            ];
+            for label in has.into_iter().flatten() {
+                assert!(panel.shows(label), "no {label} on a {name}");
+            }
+            for label in [
+                "ears",
+                "muzzle",
+                "tail",
+                "neck",
+                "heads",
+                "tails",
+                "nose and lips",
+            ] {
+                assert!(!panel.shows(label), "{label} on a {name}");
             }
         }
     }
@@ -1015,7 +1076,7 @@ mod tests {
                 let share = repainted(&plain, &built(&dyed));
                 assert!(share < 0.01, "{name} dyes {share} of a {}", species.name);
             }
-            if species.family.is_bird() {
+            if species.family.is_bird() || species.family.is_shelled() {
                 let more = AnimalParams {
                     heads: HEADS,
                     tails: TAILS_MOST,
@@ -1141,16 +1202,20 @@ mod tests {
     /// Nothing is put on what flies, which is said, and what a record brings can
     /// be taken off.
     #[test]
-    fn what_flies_is_offered_no_extras() {
-        for name in ["raven", "fruit bat", "sugar glider"] {
+    fn what_flies_and_what_has_a_shell_is_offered_no_extras() {
+        for (name, said) in [
+            ("raven", "animal that flies"),
+            ("fruit bat", "animal that flies"),
+            ("sugar glider", "animal that flies"),
+            ("honeybee", "insect or a spider"),
+            ("tarantula", "insect or a spider"),
+        ] {
             let own = AnimalParams::of(species::named(name).expect("a species"));
             let mut panel = worn(own);
             let shown: Vec<String> = panel.labels();
             assert!(shown.iter().any(|label| label == "extras"), "{name}");
             assert!(
-                shown
-                    .iter()
-                    .any(|label| label.contains("animal that flies")),
+                shown.iter().any(|label| label.contains(said)),
                 "{name}: {shown:?}"
             );
             assert!(panel.menu("put on").is_none(), "{name}");

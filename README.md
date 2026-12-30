@@ -88,7 +88,8 @@ one mesh, one material and no texture of its own.
 An animal's mane and the brush of its tail are solid locks through the same
 image. The rest of its coat is painted on its skin and stands off it in layers
 of fur near a camera, and a bird's feathers are part of its skin's mesh, so a
-bird draws no hair at all.
+bird draws no hair at all. Nor does an insect or a spider: a bumblebee's fur and a
+tarantula's hairs are layers of fur on its shell.
 
 **A style name this build does not know draws nothing for that region**, is kept
 and written back, and the editor says so beside the region.
@@ -116,9 +117,11 @@ entries in its range table - which matters on WebGL2, where that table is a
 
 ### Clothes: one draw, textured or not
 
-An outfit is a top, something over it, trousers or a skirt, shoes, gloves and
-something round the neck, each a named style with a colour, an accent, a length, a
-fit from tight to far too large, and optionally a texture. A dressed person arrives with a **cloth atlas**, `Avatar::cloth`, laid out like the
+An outfit is a top, something over it, trousers or a skirt, shoes, gloves,
+something round the neck and a hat, each a named style with a colour, an accent, a
+length, a fit from tight to far too large, and optionally a texture. Hair lies flat
+under a hat; a hat the application hangs there itself (`AvatarConfig::hat`) is worn
+instead of it. A dressed person arrives with a **cloth atlas**, `Avatar::cloth`, laid out like the
 skin atlas: seams, folds and the weave are in it. `spawn_avatar` binds it to the
 cloth's material with its mip chain, so a woven shirt under a jacket over
 trousers and boots is still one cloth mesh and one draw. The cloth is drawn from
@@ -259,10 +262,11 @@ beast can be tuned as it sits.
 beast's, or that of what flies - a bird's Perch, Roost and One Leg, a bat's Rest
 and a glider's Curl, which are states as a beast's sit is; their Preen or Groom,
 Wing Stretch or Stretch, Shake and Head Tilt; and a bird's Peck, Call and
-Display.
+Display; or that of an insect or a spider - Greeting, Groom, Dance, Threaten, Open
+Wings where it has some, and Lie Down, which it stays in.
 
 **What flies does so from the flight row** - a bird, a bat and a glider, a beast
-with wings on its back, and the eastern dragon, which winds through the air with
+with wings on its back, a pteranodon, an insect with wings, and the eastern dragon, which winds through the air with
 none: a mode (take off, flap, glide,
 soar, dive, flare, land), the air speed past it or the walk's, its own beat or
 a host's at a rate of its own (with a "beat early" the engine catches up on),
@@ -301,20 +305,22 @@ sources and the clip's root travel taken out so the two stay comparable.
 ## Editing a record
 
 `RecordEditorPlugin` (the `editor` feature) adds a panel holding every axis an
-`AvatarRecord` can carry: on a person 162 of them plus one whole-number count,
-across archetype, composites, skin, eyes, face, five hair regions, four
+`AvatarRecord` can carry: on a person 177 of them plus one whole-number count,
+across archetype, composites, skin, eyes, face, five hair regions, seven
 garments, name, seed and the per-category locks a re-roll honours, with nine
 more for every extra the body wears. What is one of many - a hairstyle, a
 garment, a coat, a piece to put on, a colour to begin from - is picked from a
 menu that shows what it is now. An animal has a page of its own: its
-species, picked by family (on four legs, with scales, birds, bats and gliders),
+species, picked by family (on four legs, with scales, birds, bats and gliders, dinosaurs,
+insects and spiders),
 another of the family to cross it with, how young it is, up to eleven
 sliders that say how it differs from its species, how many heads and tails, and
 the coat it wears with any colour of its own over it. **What does nothing on a
 species is not shown**: a bird has a beak where a beast has a muzzle, a crest
 only if its species has one, a plumage out of the birds', and one head; a lizard
 has scales and a salamander a skin, and neither has ears or fur; an elephant has
-a skin and ears. Of a piece it wears only what does something there is offered,
+a skin and ears; a spider has jaws, legs and a shell of three colours, and
+neither ears, a tail nor extras. Of a piece it wears only what does something there is offered,
 too: a trunk is of the animal's own skin and has no colour to pick. Drag one and
 the body follows. A test pins the exact count of a person's, and others build every
 species to hold the panel to what it shows and leaves out of an animal's.

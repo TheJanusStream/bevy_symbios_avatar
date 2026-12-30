@@ -117,16 +117,21 @@ enum Stands {
     /// (`gesture::for_body`).
     FourLegged,
     /// On two legs with no hands: a perching bird, whose fore limbs are
-    /// folded wings and not arms. A two-legged walk, and its own roster
-    /// (symbios-avatar #424), which [`Subject::roster`] reads.
+    /// folded wings and not arms, and a tyrannosaurus. A two-legged walk, and its
+    /// own roster (symbios-avatar #424), which [`Subject::roster`] reads.
     Handless,
+    /// On six legs or eight: an insect or a spider. One way to walk, the
+    /// engine's, and its own roster, which its driver plays by itself.
+    Crawling,
 }
 
 #[cfg(feature = "editor")]
 impl Stands {
     /// What `rig` stands on.
     fn of(rig: &Rig) -> Self {
-        if rig.four_legged() {
+        if rig.crawl.is_some() {
+            Stands::Crawling
+        } else if rig.four_legged() {
             Stands::FourLegged
         } else if rig.anatomy.hands {
             Stands::Person
@@ -1232,7 +1237,7 @@ pub fn steer(
             gesturable |= animator
                 .gesture
                 .as_ref()
-                .is_some_and(|(name, _)| gesture_for(rig, name).is_some());
+                .is_some_and(|(name, _)| makes(rig, name));
             let told = animator.told.bodies.get(&entity);
             let picked = animator.gait.of(rig);
             let stirred = stirred(animator, &driver, animator.speed_of(rig, &picked), gaiting);
@@ -1539,10 +1544,12 @@ impl Gesturing<'_> {
 /// The gesture `name` as `rig` plays it: the engine's
 /// ([`gesture::for_body`]), which answers each body its own roster
 /// ([`gesture::roster`]) - a winged body its family's (engine #424), a beast's
-/// on four legs and a person's otherwise. A body with two legs, no hands and
-/// no wings plays none: a person's would be laid over whatever it has.
+/// on four legs, or on two under a level trunk, and a person's otherwise. A body
+/// with two legs, no hands and no wings that is none of these plays none: a person's
+/// would be laid over whatever it has. Nor does one that crawls, which its driver
+/// plays by itself ([`plan_gesture`]).
 fn gesture_for(rig: &Rig, name: &str) -> Option<Clip> {
-    (rig.four_legged() || rig.anatomy.hands || rig.wings.is_some())
+    (rig.stands_as_beast() || rig.anatomy.hands || rig.wings.is_some())
         .then(|| gesture::for_body(rig, name))
         .flatten()
 }
@@ -1558,6 +1565,16 @@ fn aims(clip: &Clip) -> bool {
 /// only ones `emote::seconds` answers for.
 fn state(rig: &Rig, name: &str) -> bool {
     emote::seconds(rig, name).is_some()
+}
+
+/// Whether `rig` can make a gesture at all: by a clip, or by its driver alone, as
+/// a body that crawls makes all of its own.
+fn makes(rig: &Rig, name: &str) -> bool {
+    if rig.crawl.is_some() {
+        gesture::roster(rig).contains(&name)
+    } else {
+        gesture_for(rig, name).is_some()
+    }
 }
 
 /// Whether `rig` has states in its own roster ([`gesture::roster`]): whether
@@ -1625,7 +1642,10 @@ fn plan_gesture<'a>(
         match pick {
             // "Get Up" among them, which gets a beast up out of a state and
             // does nothing to one that is not in one.
-            Some((name, _)) if state(rig, name) || playing.is_some() => Some(name),
+            // And all that a crawling body does, whose driver has no clip to give.
+            Some((name, _)) if state(rig, name) || playing.is_some() || rig.crawl.is_some() => {
+                Some(name)
+            }
             None if playing.is_some_and(|name| state(rig, name)) => Some(emote::GET_UP),
             _ => None,
         }
@@ -1732,6 +1752,16 @@ fn bring<'a>(
     gesturing: &mut Gesturing<'a>,
     told: Option<&'a Asked>,
 ) -> f32 {
+    // A crawling body has no clip for this window to pose from the slider, so its
+    // driver is put there, every frame the slider is held.
+    if gesturing.scrubbing
+        && rig.crawl.is_some()
+        && let Some((name, through)) = &animator.gesture
+    {
+        gesturing.ask = None;
+        driver.seat(rig, name, *through);
+        return 0.0;
+    }
     if !gesturing.anew {
         return 0.0;
     }
@@ -4018,6 +4048,8 @@ mod tests {
         }
         assert_eq!(Stands::of(&rig_built(Archetype::default())), Stands::Person);
         assert_eq!(Stands::of(&rig_built(dog())), Stands::FourLegged);
+        let spider = rig_built(animal("garden spider"));
+        assert_eq!(Stands::of(&spider), Stands::Crawling);
 
         let mut animator = Animator {
             walking: true,
@@ -4035,6 +4067,76 @@ mod tests {
         );
         assert!(bat.iter().any(|label| label == pattern), "{bat:?}");
         assert!(!bat.iter().any(|label| label == "Wag"), "{bat:?}");
+    }
+
+    /// An insect and a spider are played what their own roster names, by their
+    /// driver: this window has no clip of it to lay over them, and a tyrannosaurus is
+    /// played what a beast is, on the two legs it stands on.
+    #[test]
+    fn a_crawling_body_is_played_by_its_driver_and_a_striding_one_as_a_beast() {
+        for name in ["honeybee", "tarantula", "scorpion"] {
+            let rig = rig_built(animal(name));
+            let roster = gesture::roster(&rig);
+            assert!(rests(&rig) && roster.contains(&"Lie Down"), "{name}");
+            for &ask in roster {
+                assert!(gesture_for(&rig, ask).is_none(), "{name}: {ask}");
+                let animator = Animator {
+                    gesture: Some((ask.to_owned(), 0.0)),
+                    ..Animator::default()
+                };
+                let driver = AvatarDriver::seeded(VIEWER_SEED);
+                let plan = plan_gesture(&animator, &driver, &rig, None, false);
+                assert_eq!(plan.ask, Some(ask), "{name}");
+                assert!(plan.own.is_none(), "{name}: {ask}");
+            }
+            assert!(crate::GroundPatch::reach(&rig).is_some(), "{name}");
+        }
+        let hunter = rig_built(animal("tyrannosaurus"));
+        assert!(!hunter.four_legged() && rests(&hunter));
+        assert_eq!(gesture::roster(&hunter), emote::ROSTER);
+        for name in emote::ROSTER.iter().filter(|name| **name != emote::GET_UP) {
+            assert!(gesture_for(&hunter, name).is_some(), "{name}");
+        }
+    }
+
+    /// Lying down is posed from the slider on six legs too, and a dance picked in
+    /// the window is danced.
+    #[test]
+    fn a_mantis_lies_down_with_the_slider_and_dances() {
+        let mut app = app_of(animal("praying mantis"));
+        for _ in 0..30 {
+            tick(&mut app);
+        }
+        let rig = rig_of(&mut app);
+        let middle = rig.crawl.as_ref().expect("it crawls").trunk;
+        let high = |app: &mut App| drawn(app, &rig)[middle].y;
+        let stood = high(&mut app);
+        let mut at = |through: f32| {
+            let mut animator = app.world_mut().resource_mut::<Animator>();
+            animator.gesture = Some(("Lie Down".to_owned(), through));
+            animator.scrub = true;
+            for _ in 0..10 {
+                tick(&mut app);
+            }
+            high(&mut app)
+        };
+        let (half, down) = (at(0.5), at(1.0));
+        assert!(
+            stood > half + 0.01 && half > down + 0.01,
+            "{stood} {half} {down}"
+        );
+        app.world_mut().resource_mut::<Animator>().scrub = false;
+        pick(&mut app, None);
+        for _ in 0..frames(2.0) {
+            tick(&mut app);
+        }
+        assert!((high(&mut app) - stood).abs() < 0.05, "it stood up again");
+        pick(&mut app, Some("Dance"));
+        for _ in 0..frames(1.0) {
+            tick(&mut app);
+        }
+        let asked = playing(&mut app).map(|(name, _)| name);
+        assert_eq!(asked.as_deref(), Some("Dance"));
     }
 
     #[cfg(feature = "editor")]
