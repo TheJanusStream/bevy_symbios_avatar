@@ -179,6 +179,20 @@ pub struct FurCoat {
     finest: usize,
 }
 
+impl FurCoat {
+    /// The same coat on another body of the same make, which has none of its layers
+    /// on yet.
+    pub(crate) fn on(&self, skin: SkinnedMesh) -> Self {
+        Self {
+            material: self.material.clone(),
+            skin,
+            fur: self.fur.clone(),
+            worn: Vec::new(),
+            finest: usize::MAX,
+        }
+    }
+}
+
 /// The picture of single hairs, one for the whole app: made at its start.
 const HAIRS: Handle<Image> = bevy::asset::uuid_handle!("0c5f6b0e-3a52-4f0b-9b57-6d2f9c1e7a45");
 

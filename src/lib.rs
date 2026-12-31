@@ -186,8 +186,8 @@ pub use fur_material::{FurExtension, FurMaterial};
 pub use ground::GroundPatch;
 pub use skin_material::{SkinExtension, SkinMaterial};
 pub use spawn::{
-    AvatarBody, AvatarClosure, AvatarJoints, AvatarPose, HAIR_MARGIN, HAIR_SWITCH, HairLod,
-    HairTier, SpawnAvatar, spawn_avatar,
+    AvatarBody, AvatarClosure, AvatarJoints, AvatarPose, BODY_SWITCH, BodyLod, BodyReach, BodyTier,
+    HAIR_MARGIN, HAIR_SWITCH, HairLod, HairTier, SpawnAvatar, copy_avatar, spawn_avatar,
 };
 
 use bevy::prelude::*;
@@ -275,6 +275,7 @@ impl Plugin for AvatarDrawPlugin {
         // Where hair changes tier (#48): one resource for the app, carried onto
         // every tiered body when it changes and onto every body as it arrives.
         .init_resource::<spawn::HairLod>()
+        .init_resource::<spawn::BodyLod>()
         .add_systems(
             Update,
             spawn::retune_hair_tiers.in_set(AvatarSystems::Apply),

@@ -42,6 +42,8 @@
 //! them closed, so it is drawn from outside alone. A dragon's leather wings are
 //! worn.
 
+use std::sync::Arc;
+
 use bevy::asset::uuid_handle;
 use bevy::camera::visibility::VisibilityRange;
 use bevy::light::NotShadowCaster;
@@ -190,6 +192,82 @@ impl HairLod {
     }
 }
 
+/// Which of the two ways to draw a body an entity belongs to: from near by, with
+/// everything on it, or from far away.
+///
+/// On every mesh of a body that was built with a light one
+/// ([`symbios_avatar::AvatarConfig::far_body`]), and on nothing else: a body
+/// without one is drawn as it is at every distance.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BodyTier {
+    /// The body as the engine built it, up to [`BodyLod::switch`].
+    Near,
+    /// [`Avatar::far_body`], from [`BodyLod::switch`] out: one draw, and of one
+    /// material that all of them share.
+    Far,
+}
+
+/// Where a body that has a light one beside it changes to that.
+///
+/// One value for the app, read and kept current as [`HairLod`] is. Always from one
+/// frame to the next: see [`HairLod::margin`] for what a band would cost.
+#[derive(Resource, Debug, Clone, Copy, PartialEq)]
+pub struct BodyLod {
+    /// The camera's distance from the body's root, in metres. No nearer than
+    /// [`FurLod`](crate::FurLod)'s last step ends, or an animal's fur stands on
+    /// its light body.
+    pub switch: f32,
+}
+
+impl Default for BodyLod {
+    fn default() -> Self {
+        Self {
+            switch: BODY_SWITCH,
+        }
+    }
+}
+
+/// [`BodyLod::switch`]'s default, in metres.
+pub const BODY_SWITCH: f32 = 20.0;
+
+/// On the root of a body that is larger or smaller than a person: how many times as far
+/// off as [`BodyLod::switch`] it changes to its light mesh. A giraffe is still a sight
+/// where a hen is a speck.
+///
+/// Read when the body is drawn and whenever it changes; a body without one changes
+/// where the app says. Fur keeps the bound [`BodyLod::switch`] has: with less than one
+/// on a body with a pelt, that stands on the light mesh.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct BodyReach(pub f32);
+
+/// The range an entity of a body is drawn over, by its hair's tier and its body's.
+fn range_of(
+    (hair, hairs): (Option<HairTier>, &HairLod),
+    (body, bodies): (Option<BodyTier>, &BodyLod),
+) -> VisibilityRange {
+    let mut range = hair.map_or(
+        VisibilityRange {
+            start_margin: 0.0..0.0,
+            end_margin: f32::MAX..f32::MAX,
+            use_aabb: false,
+        },
+        |tier| hairs.range(tier),
+    );
+    let switch = bodies.switch.max(0.0);
+    match body {
+        None => {}
+        Some(BodyTier::Near) => {
+            let clip = |end: &mut std::ops::Range<f32>| {
+                *end = end.start.min(switch)..end.end.min(switch);
+            };
+            clip(&mut range.start_margin);
+            clip(&mut range.end_margin);
+        }
+        Some(BodyTier::Far) => range.start_margin = switch..switch,
+    }
+    range
+}
+
 /// A body that has been built and drawn, on the root of its entity tree.
 ///
 /// The whole [`Avatar`] is kept, not just its geometry. This crate exists to be
@@ -198,10 +276,13 @@ impl HairLod {
 /// the engine's own types rather than for a pile of Bevy handles.
 /// Not `Debug`: an [`Avatar`] owns several megabytes of texture and the engine
 /// withholds `Debug` on purpose.
-#[derive(Component)]
+///
+/// Shared, because a herd is one body many times over ([`copy_avatar`]): what each
+/// of it has of its own are its joints and its pose.
+#[derive(Component, Clone)]
 pub struct AvatarBody {
     /// The built body.
-    pub avatar: Avatar,
+    pub avatar: Arc<Avatar>,
 }
 
 /// The joint entities of a body, in the rig's own order.
@@ -370,7 +451,9 @@ pub fn spawn_avatar(
         inverse_bindposes: inverse,
         joints: joints.clone(),
     };
-    let lod = HairLod::default();
+    let (lod, bodies) = (HairLod::default(), BodyLod::default());
+    // Whether it has a light body to change to, and so every mesh an end.
+    let body = avatar.far_body.is_some().then_some(BodyTier::Near);
     // Wings and no pelt: a bird, whose feathers are part of its skin.
     let feathered = avatar.rig.wings.is_some() && avatar.pelt.is_none();
     let mut hair = None;
@@ -405,6 +488,11 @@ pub fn spawn_avatar(
             commands
                 .entity(mesh)
                 .queue_handled(skin_material::install(base), bevy::ecs::error::warn);
+            if let Some(near) = body {
+                commands
+                    .entity(mesh)
+                    .insert((near, range_of((None, &lod), (Some(near), &bodies))));
+            }
             continue;
         }
         let material = materials.add(base);
@@ -421,6 +509,11 @@ pub fn spawn_avatar(
             .id();
         if drawn.kind == MeshKind::Hair {
             hair = Some((mesh, material));
+        }
+        if let Some(near) = body {
+            commands
+                .entity(mesh)
+                .insert((near, range_of((None, &lod), (Some(near), &bodies))));
         }
         // Light goes through a veil, and Bevy's shadow pass would draw a
         // blended mesh's shadow as black as a wall's.
@@ -441,24 +534,149 @@ pub fn spawn_avatar(
     // keeps it whole - and the same skin, so it poses with the body. Spawned
     // after every other mesh, so the body's own meshes keep their order.
     if let (Some(far), Some((near, material))) = (&avatar.far_hair, hair) {
+        let over = |tier| range_of((Some(tier), &lod), (body, &bodies));
         commands
             .entity(near)
-            .insert((HairTier::Near, lod.range(HairTier::Near)));
-        commands.spawn((
+            .insert((HairTier::Near, over(HairTier::Near)));
+        let mut far = commands.spawn((
             Mesh3d(meshes.add(mesh_of(far))),
             MeshMaterial3d(material),
             Transform::default(),
-            skin,
+            skin.clone(),
             HairTier::Far,
-            lod.range(HairTier::Far),
+            over(HairTier::Far),
+            ChildOf(root),
+        ));
+        if let Some(body) = body {
+            far.insert(body);
+        }
+    }
+    // And all of it in one light mesh, from farther off still.
+    if let Some(far) = &avatar.far_body {
+        if !materials.contains(&FAR) {
+            let base = material_for(MeshKind::Hair, &atlas, None, None);
+            let plain = StandardMaterial {
+                base_color_texture: None,
+                perceptual_roughness: FAR_ROUGHNESS,
+                ..base
+            };
+            if let Err(error) = materials.insert(&FAR, plain) {
+                warn!("bodies far away have no material to be drawn with: {error}");
+            }
+        }
+        commands.spawn((
+            Mesh3d(meshes.add(mesh_of(far))),
+            MeshMaterial3d(FAR),
+            Transform::default(),
+            skin,
+            BodyTier::Far,
+            range_of((None, &lod), (Some(BodyTier::Far), &bodies)),
             ChildOf(root),
         ));
     }
     commands.entity(root).insert(AvatarClosure(closure));
 
+    commands.entity(root).insert((
+        AvatarJoints(joints),
+        AvatarBody {
+            avatar: Arc::new(avatar),
+        },
+    ));
+}
+
+/// Draws the body that stands under `from` once more, under `onto`: a herd is a few
+/// bodies built and many drawn.
+///
+/// The copy has joints of its own, at rest, and so moves by itself; its meshes, its
+/// materials and the [`AvatarBody`] are the first one's, and stay when that goes.
+/// Nothing happens where `from` has no body, or either is gone. `onto` is to be an
+/// entity that carries none yet.
+pub fn copy_avatar(commands: &mut Commands, from: Entity, onto: Entity) {
+    commands.queue(move |world: &mut World| draw_copy(world, from, onto));
+}
+
+/// What of a drawn mesh its copy takes over.
+type Drawn = (
+    &'static ChildOf,
+    &'static Mesh3d,
+    &'static SkinnedMesh,
+    Option<&'static MeshMaterial3d<StandardMaterial>>,
+    Option<&'static MeshMaterial3d<crate::SkinMaterial>>,
+    Option<&'static HairTier>,
+    Option<&'static BodyTier>,
+    Option<&'static VisibilityRange>,
+    Has<NotShadowCaster>,
+);
+
+fn draw_copy(world: &mut World, from: Entity, onto: Entity) {
+    let Some(body) = world.get::<AvatarBody>(from).cloned() else {
+        return;
+    };
+    if world.get_entity(onto).is_err() {
+        return;
+    }
+    let closure = world.get::<AvatarClosure>(from).copied();
+    let coat = world.get::<fur::FurCoat>(from).cloned();
+    // Looked up among the root's own children: of a crowd each body is asked once.
+    let children: Vec<Entity> = world
+        .get::<Children>(from)
+        .map(|children| children.iter().collect())
+        .unwrap_or_default();
+    let mut drawn = world.query_filtered::<Drawn, Without<fur::FurTier>>();
+    let parts: Vec<_> = children
+        .into_iter()
+        .filter_map(|child| drawn.get(world, child).ok())
+        .map(|(_, mesh, skin, plain, own, hair, tier, range, dark)| {
+            (
+                mesh.clone(),
+                skin.inverse_bindposes.clone(),
+                (plain.cloned(), own.cloned()),
+                (hair.copied(), tier.copied(), range.cloned()),
+                dark,
+            )
+        })
+        .collect();
+
+    let mut commands = world.commands();
     commands
-        .entity(root)
-        .insert((AvatarJoints(joints), AvatarBody { avatar }));
+        .entity(onto)
+        .insert_if_new((Transform::default(), Visibility::default()));
+    let joints = spawn_joints(&mut commands, onto, &body.avatar);
+    let mut coated = coat;
+    for (mesh, inverse_bindposes, (plain, own), (hair, tier, range), dark) in parts {
+        let skin = SkinnedMesh {
+            inverse_bindposes,
+            joints: joints.clone(),
+        };
+        if let Some(coat) = coated.take() {
+            commands.entity(onto).insert(coat.on(skin.clone()));
+        }
+        let mut part = commands.spawn((mesh, Transform::default(), skin, ChildOf(onto)));
+        if let Some(plain) = plain {
+            part.insert(plain);
+        }
+        if let Some(own) = own {
+            part.insert(own);
+        }
+        if let Some(hair) = hair {
+            part.insert(hair);
+        }
+        if let Some(tier) = tier {
+            part.insert(tier);
+        }
+        if let Some(range) = range {
+            part.insert(range);
+        }
+        if dark {
+            part.insert(NotShadowCaster);
+        }
+    }
+    commands.entity(onto).insert((
+        AvatarJoints(joints),
+        body,
+        closure.unwrap_or(AvatarClosure(0.0)),
+    ));
+    world.flush();
 }
 
 /// Spawns one entity per joint, in the rig's hierarchy, at the rest pose.
@@ -480,20 +698,40 @@ fn spawn_joints(commands: &mut Commands, root: Entity, avatar: &Avatar) -> Vec<E
     entities
 }
 
-/// Keeps every tiered hair entity on the app's [`HairLod`].
+/// An entity of a body that is drawn over a range, the body it hangs on and the range.
+type Tiered = (
+    Option<Ref<'static, HairTier>>,
+    Option<Ref<'static, BodyTier>>,
+    &'static ChildOf,
+    &'static mut VisibilityRange,
+);
+type IsTiered = Or<(With<HairTier>, With<BodyTier>)>;
+
+/// Keeps every tiered entity on the app's [`HairLod`] and [`BodyLod`].
 ///
 /// Only writes a range that differs: every write marks the component changed,
 /// and one changed range makes Bevy rebuild its whole table of them that frame.
 pub fn retune_hair_tiers(
     lod: Res<HairLod>,
-    mut tiers: Query<(Ref<HairTier>, &mut VisibilityRange)>,
+    bodies: Res<BodyLod>,
+    reaches: Query<Ref<BodyReach>>,
+    mut tiers: Query<Tiered, IsTiered>,
 ) {
-    let fresh = lod.is_changed();
-    for (tier, mut range) in &mut tiers {
-        if !fresh && !tier.is_added() {
+    let fresh = lod.is_changed() || bodies.is_changed();
+    for (hair, body, child_of, mut range) in &mut tiers {
+        let added =
+            hair.as_ref().is_some_and(Ref::is_added) || body.as_ref().is_some_and(Ref::is_added);
+        let reach = reaches.get(child_of.parent()).ok();
+        if !fresh && !added && !reach.as_ref().is_some_and(Ref::is_changed) {
             continue;
         }
-        let wanted = lod.range(*tier);
+        let bodies = BodyLod {
+            switch: bodies.switch * reach.map_or(1.0, |reach| reach.0.max(0.0)),
+        };
+        let wanted = range_of(
+            (hair.map(|tier| *tier), &lod),
+            (body.map(|tier| *tier), &bodies),
+        );
         if *range != wanted {
             *range = wanted;
         }
@@ -607,6 +845,13 @@ const STRANDS: Handle<Image> = uuid_handle!("b1f6d0a7-2c95-4e13-8a40-3d7e92c5f16
 /// ([`crate::skin_material`]). Uniform until a specular map fits WebGL2's
 /// texture budget.
 const SKIN_REFLECTANCE: f32 = 0.42;
+
+/// What every light body is drawn with ([`BodyTier::Far`]): one handle for all, so
+/// that a crowd of them is as few draws as Bevy can make of it.
+const FAR: Handle<StandardMaterial> = uuid_handle!("6e0d3c52-9a47-4b1e-9f63-c81a52d07e94");
+
+/// How rough that is: between cloth and a coat, which is what most of a body is.
+const FAR_ROUGHNESS: f32 = 0.8;
 
 /// How bright a full glow is, in the units Bevy adds to a lit pixel: a little
 /// over white, so that it blooms where a camera blooms and still shows its
@@ -803,6 +1048,7 @@ mod tests {
         .init_asset::<StandardMaterial>()
         .init_asset::<SkinnedMeshInverseBindposes>()
         .init_resource::<HairLod>()
+        .init_resource::<BodyLod>()
         .add_systems(
             Update,
             (
@@ -2286,5 +2532,102 @@ mod tests {
                 "{kind:?} asks for anisotropy at {strength}"
             );
         }
+    }
+
+    /// What is drawn under `root`: its mesh, its tiers and where they begin and end.
+    fn parts(app: &mut App, root: Entity) -> Vec<(AssetId<Mesh>, Option<BodyTier>, [f32; 2])> {
+        let world = app.world_mut();
+        let mut drawn = world.query::<(
+            &ChildOf,
+            &Mesh3d,
+            Option<&BodyTier>,
+            Option<&VisibilityRange>,
+        )>();
+        drawn
+            .iter(world)
+            .filter(|(under, ..)| under.parent() == root)
+            .map(|(_, mesh, tier, range)| {
+                let over = range.map_or([0.0, f32::MAX], |range| {
+                    [range.start_margin.start, range.end_margin.end]
+                });
+                (mesh.id(), tier.copied(), over)
+            })
+            .collect()
+    }
+
+    /// A body with a light one beside it is drawn whole up to the switch and as one
+    /// mesh from there on, its far hair no farther than the rest of it; a changed
+    /// switch moves all of it, and so does what a body's own size makes of it.
+    #[test]
+    fn a_light_body_takes_over_where_the_whole_one_ends() {
+        let mut app = app();
+        let mut asked = SpawnAvatar::from(AvatarRecord::new("Far", Archetype::default()));
+        asked.config.atlas = 64;
+        asked.config.far_body = Some(symbios_avatar::far::TRIANGLES);
+        let root = app.world_mut().spawn(asked).id();
+        app.update();
+        for (switch, reach) in [(BODY_SWITCH, 1.0), (9.0, 1.0), (27.0, 3.0)] {
+            app.world_mut().resource_mut::<BodyLod>().switch = switch / reach;
+            app.world_mut().entity_mut(root).insert(BodyReach(reach));
+            app.update();
+            let drawn = parts(&mut app, root);
+            let far: Vec<_> = drawn
+                .iter()
+                .filter(|own| own.1 == Some(BodyTier::Far))
+                .collect();
+            assert_eq!(far.len(), 1, "one light body");
+            let [from, to] = far[0].2;
+            assert!(
+                (from - switch).abs() < 1e-4 && to >= f32::MAX,
+                "{from} {to}"
+            );
+            assert!(drawn.len() > 3);
+            for (_, tier, [from, to]) in &drawn {
+                assert!(
+                    tier.is_some(),
+                    "a mesh with no end is drawn beside the light body"
+                );
+                assert!(*tier == Some(BodyTier::Far) || (from <= to && *to <= switch));
+            }
+        }
+    }
+
+    /// A copy is drawn from the first one's own meshes, on joints of its own.
+    #[test]
+    fn a_copy_shares_what_is_drawn_and_moves_by_itself() {
+        let mut app = app();
+        let first = spawn(&mut app);
+        let second = app.world_mut().spawn_empty().id();
+        copy_avatar(&mut app.world_mut().commands(), first, second);
+        app.world_mut().flush();
+        let of = |app: &mut App, root| {
+            let mut own: Vec<_> = parts(app, root).into_iter().map(|own| own.0).collect();
+            own.sort_unstable();
+            own
+        };
+        assert_eq!(of(&mut app, first), of(&mut app, second));
+        let world = app.world();
+        let body = |at| world.get::<AvatarBody>(at).expect("a body");
+        assert!(Arc::ptr_eq(&body(first).avatar, &body(second).avatar));
+        let joints = |at| world.get::<AvatarJoints>(at).expect("joints").0.clone();
+        let (own, other) = (joints(first), joints(second));
+        assert_eq!(own.len(), other.len());
+        assert!(own.iter().all(|joint| !other.contains(joint)));
+
+        // One turns its head; the other does not.
+        let mut pose = Pose::rest(&body(first).avatar.rig);
+        pose.rotations[3] = Quat::from_rotation_y(0.7);
+        app.world_mut().entity_mut(second).insert(AvatarPose(pose));
+        app.update();
+        let turned = |app: &App, joint| app.world().get::<Transform>(joint).unwrap().rotation;
+        assert_eq!(turned(&app, own[3]), Quat::IDENTITY);
+        assert_eq!(turned(&app, other[3]), Quat::from_rotation_y(0.7));
+
+        // And it stays when the first one goes.
+        app.world_mut().entity_mut(first).despawn();
+        app.update();
+        let left = parts(&mut app, second);
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        assert!(!left.is_empty() && left.iter().all(|own| meshes.get(own.0).is_some()));
     }
 }
