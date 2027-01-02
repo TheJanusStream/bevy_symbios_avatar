@@ -27,6 +27,7 @@ import bevy_pbr::{
 import bevy_pbr::{
     render::{
         forward_io::{VertexOutput, FragmentOutput},
+        mesh_functions::get_tag,
         pbr_fragment::pbr_input_from_vertex_output,
         pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
     },
@@ -58,6 +59,14 @@ struct Hair {
     // How far over the hair this texel of the lowest layer lies: how deep the
     // gap between two locks is here.
     gap: f32,
+}
+
+// The share of the sky's light that gets to the body, out of the top byte of
+// its tag: how much is missing (`crate::daylight`). The same in every shader of
+// a body, held together by a test.
+@if(!PREPASS_PIPELINE)
+fn daylight(tag: u32) -> f32 {
+    return 1.0 - f32(tag >> 24u) / 255.0;
 }
 
 // Leaves the pass where no hair reaches this layer. Plain samples, without the
@@ -145,6 +154,9 @@ fn fragment(
     let open = 0.70 + 0.45 * depth;
     pbr_input.diffuse_occlusion = vec3(open);
     pbr_input.specular_occlusion = min(open * open, 1.0);
+    let day = daylight(get_tag(in.instance_index));
+    pbr_input.diffuse_occlusion *= day;
+    pbr_input.specular_occlusion *= day;
 
     apply_decals(&pbr_input);
 

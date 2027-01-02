@@ -44,6 +44,7 @@
 
 use std::sync::Arc;
 
+use bevy::asset::uuid::Uuid;
 use bevy::asset::uuid_handle;
 use bevy::camera::visibility::VisibilityRange;
 use bevy::light::NotShadowCaster;
@@ -54,7 +55,7 @@ use symbios_avatar::{Avatar, AvatarConfig, AvatarRecord, MeshKind, Pose, Stirrin
 use crate::convert::{
     atlas_image, cloth_images, glow_image, mesh_of, normal_image, orm_image, strand_mask_image,
 };
-use crate::{fur, skin_material};
+use crate::{BodyExtension, BodyMaterial, SkinExtension, body_material, fur};
 
 /// A request to build and draw a body.
 ///
@@ -318,7 +319,6 @@ pub struct AvatarClosure(pub f32);
 pub fn build_requested_avatars(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
     requests: Query<(Entity, &SpawnAvatar)>,
@@ -338,7 +338,6 @@ pub fn build_requested_avatars(
             avatar,
             request.closure,
             &mut meshes,
-            &mut materials,
             &mut images,
             &mut bindposes,
         );
@@ -352,16 +351,15 @@ pub fn build_requested_avatars(
 /// have to go back through a record to draw it.
 ///
 /// **The skin is drawn with a [`SkinMaterial`](crate::SkinMaterial) where the
-/// world holds its store** (#64), which [`crate::AvatarPlugin`] registers, and
-/// with a plain [`StandardMaterial`] added to the world's store where it does
-/// not. `materials` cannot say which, so the skin's material goes in through a
-/// command queued right behind its mesh (see [`crate::skin_material`]); it
-/// lands in the same command flush as the mesh. Every other kind is added to
-/// `materials` here, as it always was.
+/// world holds its store** (#64), everything else with a [`BodyMaterial`] where
+/// it holds that one's - [`crate::AvatarPlugin`] registers both - and with a
+/// plain [`StandardMaterial`] added to the world's store where it does not.
+/// Only the world can say which, so a mesh's material goes in through a command
+/// queued right behind the mesh (see [`crate::body_material`]); it lands in the
+/// same command flush.
 #[expect(
-    clippy::too_many_arguments,
     clippy::too_many_lines,
-    reason = "four asset stores and a body; splitting them would only hide them"
+    reason = "one mesh after another; splitting them would only hide them"
 )]
 pub fn spawn_avatar(
     commands: &mut Commands,
@@ -369,7 +367,6 @@ pub fn spawn_avatar(
     avatar: Avatar,
     closure: f32,
     meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
     bindposes: &mut Assets<SkinnedMeshInverseBindposes>,
 ) {
@@ -485,9 +482,10 @@ pub fn spawn_avatar(
             // A warning rather than Bevy's default handler if the mesh is
             // gone by the time it runs, which only a hook or an observer
             // despawning it inside the same flush could make happen.
-            commands
-                .entity(mesh)
-                .queue_handled(skin_material::install(base), bevy::ecs::error::warn);
+            commands.entity(mesh).queue_handled(
+                body_material::install::<SkinExtension>(base, None),
+                bevy::ecs::error::warn,
+            );
             if let Some(near) = body {
                 commands
                     .entity(mesh)
@@ -495,11 +493,9 @@ pub fn spawn_avatar(
             }
             continue;
         }
-        let material = materials.add(base);
         let mesh = commands
             .spawn((
                 Mesh3d(meshes.add(mesh_of(drawn))),
-                MeshMaterial3d(material.clone()),
                 // Ignored for a skinned mesh — see the module note — but a mesh
                 // entity still needs one to have a place in the hierarchy.
                 Transform::default(),
@@ -507,8 +503,12 @@ pub fn spawn_avatar(
                 ChildOf(root),
             ))
             .id();
+        commands.entity(mesh).queue_handled(
+            body_material::install::<BodyExtension>(base, None),
+            bevy::ecs::error::warn,
+        );
         if drawn.kind == MeshKind::Hair {
-            hair = Some((mesh, material));
+            hair = Some(mesh);
         }
         if let Some(near) = body {
             commands
@@ -533,46 +533,44 @@ pub fn spawn_avatar(
     // material - the far solid takes the strand mask's solid row, so the cut
     // keeps it whole - and the same skin, so it poses with the body. Spawned
     // after every other mesh, so the body's own meshes keep their order.
-    if let (Some(far), Some((near, material))) = (&avatar.far_hair, hair) {
+    if let (Some(far), Some(near)) = (&avatar.far_hair, hair) {
         let over = |tier| range_of((Some(tier), &lod), (body, &bodies));
         commands
             .entity(near)
             .insert((HairTier::Near, over(HairTier::Near)));
         let mut far = commands.spawn((
             Mesh3d(meshes.add(mesh_of(far))),
-            MeshMaterial3d(material),
             Transform::default(),
             skin.clone(),
             HairTier::Far,
             over(HairTier::Far),
             ChildOf(root),
         ));
+        far.queue_handled(body_material::share(near), bevy::ecs::error::warn);
         if let Some(body) = body {
             far.insert(body);
         }
     }
     // And all of it in one light mesh, from farther off still.
     if let Some(far) = &avatar.far_body {
-        if !materials.contains(&FAR) {
-            let base = material_for(MeshKind::Hair, &atlas, None, None);
-            let plain = StandardMaterial {
-                base_color_texture: None,
-                perceptual_roughness: FAR_ROUGHNESS,
-                ..base
-            };
-            if let Err(error) = materials.insert(&FAR, plain) {
-                warn!("bodies far away have no material to be drawn with: {error}");
-            }
-        }
-        commands.spawn((
-            Mesh3d(meshes.add(mesh_of(far))),
-            MeshMaterial3d(FAR),
-            Transform::default(),
-            skin,
-            BodyTier::Far,
-            range_of((None, &lod), (Some(BodyTier::Far), &bodies)),
-            ChildOf(root),
-        ));
+        let base = StandardMaterial {
+            base_color_texture: None,
+            perceptual_roughness: FAR_ROUGHNESS,
+            ..material_for(MeshKind::Hair, &atlas, None, None)
+        };
+        commands
+            .spawn((
+                Mesh3d(meshes.add(mesh_of(far))),
+                Transform::default(),
+                skin,
+                BodyTier::Far,
+                range_of((None, &lod), (Some(BodyTier::Far), &bodies)),
+                ChildOf(root),
+            ))
+            .queue_handled(
+                body_material::install::<BodyExtension>(base, Some(FAR)),
+                bevy::ecs::error::warn,
+            );
     }
     commands.entity(root).insert(AvatarClosure(closure));
 
@@ -602,6 +600,7 @@ type Drawn = (
     &'static SkinnedMesh,
     Option<&'static MeshMaterial3d<StandardMaterial>>,
     Option<&'static MeshMaterial3d<crate::SkinMaterial>>,
+    Option<&'static MeshMaterial3d<BodyMaterial>>,
     Option<&'static HairTier>,
     Option<&'static BodyTier>,
     Option<&'static VisibilityRange>,
@@ -626,15 +625,17 @@ fn draw_copy(world: &mut World, from: Entity, onto: Entity) {
     let parts: Vec<_> = children
         .into_iter()
         .filter_map(|child| drawn.get(world, child).ok())
-        .map(|(_, mesh, skin, plain, own, hair, tier, range, dark)| {
-            (
-                mesh.clone(),
-                skin.inverse_bindposes.clone(),
-                (plain.cloned(), own.cloned()),
-                (hair.copied(), tier.copied(), range.cloned()),
-                dark,
-            )
-        })
+        .map(
+            |(_, mesh, skin, plain, own, other, hair, tier, range, dark)| {
+                (
+                    mesh.clone(),
+                    skin.inverse_bindposes.clone(),
+                    (plain.cloned(), own.cloned(), other.cloned()),
+                    (hair.copied(), tier.copied(), range.cloned()),
+                    dark,
+                )
+            },
+        )
         .collect();
 
     let mut commands = world.commands();
@@ -643,7 +644,7 @@ fn draw_copy(world: &mut World, from: Entity, onto: Entity) {
         .insert_if_new((Transform::default(), Visibility::default()));
     let joints = spawn_joints(&mut commands, onto, &body.avatar);
     let mut coated = coat;
-    for (mesh, inverse_bindposes, (plain, own), (hair, tier, range), dark) in parts {
+    for (mesh, inverse_bindposes, (plain, own, other), (hair, tier, range), dark) in parts {
         let skin = SkinnedMesh {
             inverse_bindposes,
             joints: joints.clone(),
@@ -657,6 +658,9 @@ fn draw_copy(world: &mut World, from: Entity, onto: Entity) {
         }
         if let Some(own) = own {
             part.insert(own);
+        }
+        if let Some(other) = other {
+            part.insert(other);
         }
         if let Some(hair) = hair {
             part.insert(hair);
@@ -846,9 +850,9 @@ const STRANDS: Handle<Image> = uuid_handle!("b1f6d0a7-2c95-4e13-8a40-3d7e92c5f16
 /// texture budget.
 const SKIN_REFLECTANCE: f32 = 0.42;
 
-/// What every light body is drawn with ([`BodyTier::Far`]): one handle for all, so
-/// that a crowd of them is as few draws as Bevy can make of it.
-const FAR: Handle<StandardMaterial> = uuid_handle!("6e0d3c52-9a47-4b1e-9f63-c81a52d07e94");
+/// The name of what every light body is drawn with ([`BodyTier::Far`]): one material
+/// for all, so that a crowd of them is as few draws as Bevy can make of it.
+const FAR: Uuid = Uuid::from_u128(0x6e0d3c52_9a47_4b1e_9f63_c81a52d07e94);
 
 /// How rough that is: between cloth and a coat, which is what most of a body is.
 const FAR_ROUGHNESS: f32 = 0.8;
@@ -1113,7 +1117,6 @@ mod tests {
                 .run_system_once(
                     move |mut commands: Commands,
                           mut meshes: ResMut<Assets<Mesh>>,
-                          mut materials: ResMut<Assets<StandardMaterial>>,
                           mut images: ResMut<Assets<Image>>,
                           mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>| {
                         spawn_avatar(
@@ -1122,7 +1125,6 @@ mod tests {
                             built.take().expect("drawn once"),
                             0.0,
                             &mut meshes,
-                            &mut materials,
                             &mut images,
                             &mut bindposes,
                         );
@@ -2397,7 +2399,7 @@ mod tests {
     fn the_skin_takes_the_skin_material_where_the_world_has_its_store() {
         // #64. Where the app registered `SkinMaterial`, every skin mesh is
         // drawn with one and no skin mesh with a plain material; every other
-        // kind is drawn exactly as before, with a plain material each. The
+        // kind, whose store this world has not, with a plain material each. The
         // control below is the same body in a world without the store.
         let mut app = app();
         app.init_asset::<crate::SkinMaterial>();
@@ -2446,6 +2448,68 @@ mod tests {
             let hair = m.base_color_texture.as_ref() == Some(&STRANDS);
             m.double_sided == (hair || is_cloth(app.world(), m))
         }));
+    }
+
+    /// Everything of a body that is no skin takes the body's material where the
+    /// world has its store: the far hair the near one's, the light body the one all
+    /// of them share, and a copy those of the first.
+    #[test]
+    fn what_is_no_skin_takes_the_body_material_where_the_world_has_its_store() {
+        let mut app = app();
+        app.init_asset::<crate::SkinMaterial>();
+        app.init_asset::<BodyMaterial>();
+        let mut roots = Vec::new();
+        for name in ["One", "Other"] {
+            let mut asked = SpawnAvatar::from(AvatarRecord::new(name, Archetype::default()));
+            asked.config.atlas = 64;
+            asked.config.far_body = Some(symbios_avatar::far::TRIANGLES);
+            roots.push(app.world_mut().spawn(asked).id());
+        }
+        app.update();
+        let copy = app.world_mut().spawn_empty().id();
+        copy_avatar(&mut app.world_mut().commands(), roots[0], copy);
+        app.world_mut().flush();
+
+        let drawn = app.world_mut().query_filtered::<(
+            &ChildOf,
+            Option<&MeshMaterial3d<BodyMaterial>>,
+            Has<MeshMaterial3d<crate::SkinMaterial>>,
+            Has<MeshMaterial3d<StandardMaterial>>,
+            Option<&HairTier>,
+            Option<&BodyTier>,
+        ), With<Mesh3d>>();
+        let world = app.world();
+        let of = |root| {
+            let (mut hair, mut far, mut others, mut skins) = (Vec::new(), Vec::new(), 0, 0);
+            for (_, own, skin, plain, lock, tier) in drawn
+                .iter_manual(world)
+                .filter(|one| one.0.parent() == root)
+            {
+                assert!(!plain, "a part of a body on a plain material");
+                assert!(own.is_some() != skin, "one material to a mesh");
+                let Some(own) = own else {
+                    skins += 1;
+                    continue;
+                };
+                let store = world.resource::<Assets<BodyMaterial>>();
+                assert!(store.contains(&own.0), "a material that is in no store");
+                if lock.is_some() {
+                    hair.push(own.0.clone());
+                } else if tier == Some(&BodyTier::Far) {
+                    far.push(own.0.clone());
+                } else {
+                    others += 1;
+                }
+            }
+            (hair, far, others, skins)
+        };
+        let [one, other, copied] = [roots[0], roots[1], copy].map(of);
+        let (hair, far, others, skins) = &one;
+        assert!(hair.len() == 2 && hair[0] == hair[1], "{hair:?}");
+        assert!(far.len() == 1 && *others > 0 && *skins > 0);
+        assert_eq!(far, &other.1, "one material for every light body");
+        assert_ne!(hair[0], other.0[0], "each its own hair");
+        assert_eq!(one, copied);
     }
 
     #[test]

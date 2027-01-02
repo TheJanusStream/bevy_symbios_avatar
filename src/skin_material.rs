@@ -93,6 +93,11 @@
 //! there, so the two change over without a step in the shade. Every other
 //! skin's alpha is one, which leaves it as it was.
 //!
+//! **The sky's light where the body stands.** Under a roof less of it gets in, and
+//! the application says how much ([`crate::daylight`]). The share is laid on both
+//! occlusions last, so it takes from what comes from all round and from nothing
+//! else.
+//!
 //! # What it costs
 //!
 //! **No binding and no texture unit.** The extension binds nothing; the
@@ -126,8 +131,8 @@
 //! the world holds [`Assets<SkinMaterial>`] - the same signature as ever, so
 //! no caller changes. Where the world does not (a caller drawing bodies
 //! without the plugin, a test with no asset server), the skin is drawn with
-//! the plain [`StandardMaterial`] it always was. Hair, cloth and eyes are
-//! always plain `StandardMaterial`s.
+//! the plain [`StandardMaterial`] it always was. Hair, cloth and eyes have a
+//! material of their own ([`crate::body_material`]).
 //!
 //! # What it leaves out
 //!
@@ -213,50 +218,6 @@ pub(crate) fn register(app: &mut App) {
     if !app.is_plugin_added::<MaterialPlugin<SkinMaterial>>() {
         app.add_plugins(MaterialPlugin::<SkinMaterial>::default());
     }
-}
-
-/// The command that gives a skin mesh its material, deciding where it runs.
-///
-/// **A command, because only the world knows.** [`spawn_avatar`](crate::spawn_avatar)
-/// holds a `Commands` and the stores its caller handed it, and none of those
-/// can say whether the app registered [`SkinMaterial`]; asking for the store
-/// in the signature would have broken every caller. Queued right behind the
-/// mesh's own spawn, so the mesh has its material in the same command flush
-/// it appears in, exactly as when the material rode in its spawn bundle.
-///
-/// Where the world holds [`Assets<SkinMaterial>`], `base` becomes the base of
-/// a [`SkinMaterial`]. Where it does not, `base` is added to the world's
-/// [`Assets<StandardMaterial>`] - the store every caller passes
-/// `spawn_avatar` - and drawn as it always was.
-pub(crate) fn install(base: StandardMaterial) -> impl FnOnce(EntityWorldMut) + Send + 'static {
-    move |mut entity: EntityWorldMut| {
-        let drawn = entity.world_scope(|world| {
-            if let Some(mut skins) = world.get_resource_mut::<Assets<SkinMaterial>>() {
-                return Some(Drawn::Skin(skins.add(SkinMaterial {
-                    base,
-                    extension: SkinExtension {},
-                })));
-            }
-            world
-                .get_resource_mut::<Assets<StandardMaterial>>()
-                .map(|mut plain| Drawn::Plain(plain.add(base)))
-        });
-        match drawn {
-            Some(Drawn::Skin(material)) => {
-                entity.insert(MeshMaterial3d(material));
-            }
-            Some(Drawn::Plain(material)) => {
-                entity.insert(MeshMaterial3d(material));
-            }
-            None => warn!("a body's skin has no material store to be drawn from"),
-        }
-    }
-}
-
-/// Which material a skin mesh ended up with.
-enum Drawn {
-    Skin(Handle<SkinMaterial>),
-    Plain(Handle<StandardMaterial>),
 }
 
 #[cfg(test)]

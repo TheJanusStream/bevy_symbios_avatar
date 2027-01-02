@@ -1,7 +1,8 @@
 // The skin's forward fragment (#64, #66): Bevy 0.20.1's own
 // (bevy_pbr `src/render/pbr.wesl`) line for line, with specular occlusion
-// from the baked occlusion, and the same occlusion on direct light, laid on
-// between the decals and the lighting.
+// from the baked occlusion, the same occlusion on direct light, and the share
+// of the sky's light that gets to where the body stands (`crate::daylight`),
+// laid on between the decals and the lighting.
 // Every Bevy line number below is bevy_pbr 0.20.1's.
 // Everything a `StandardMaterial` draws - textures, alpha masks, decals,
 // unlit, fog and tone mapping, OIT, the draw distance's dither - draws as
@@ -13,6 +14,7 @@
 
 import bevy_pbr::{
     render::{
+        mesh_functions::get_tag,
         pbr_types,
         pbr_functions::{
             alpha_discard, apply_pbr_lighting, calculate_F0_dielectric,
@@ -56,6 +58,13 @@ fn lock_shade(lock: f32) -> f32 {
     let reach = dot(REACH, vec3(1.0, lock, HAIR));
     return mix(ROOT, TIP, saturate((reach - UNDER) / (1.0 - UNDER)))
         * max(1.0 - 2.0 * max(UNDER + 0.1 - reach, 0.0), 0.35);
+}
+
+// The share of the sky's light that gets to the body, out of the top byte of
+// its tag: how much is missing (`crate::daylight`). The same in every shader of
+// a body, held together by a test.
+fn daylight(tag: u32) -> f32 {
+    return 1.0 - f32(tag >> 24u) / 255.0;
 }
 
 // How buried a texel is, as specular sees it: Lagarde and de Rousiers 2014,
@@ -111,6 +120,11 @@ fn fragment(
 
     // generate a PbrInput struct from the StandardMaterial bindings
     var pbr_input = pbr_input_from_standard_material(in, is_front);
+
+    // A triangle smaller than a pixel is shaded beside itself, where the colour
+    // between its corners can fall below nothing, and tone mapping makes that a
+    // black pixel (symbios-avatar #604).
+    pbr_input.material.base_color = max(pbr_input.material.base_color, vec4(0.0));
 
     // An animal's vertices say in their alpha where its hair is long: one is
     // bare, a half is shaggy. Every other body's is one all over, and is left
@@ -223,6 +237,10 @@ fn fragment(
         pbr_input.material.base_color.a,
     );
     pbr_input.diffuse_occlusion = occlusion / max(direct, 1e-4);
+
+    let day = daylight(get_tag(in.instance_index));
+    pbr_input.diffuse_occlusion *= day;
+    pbr_input.specular_occlusion *= day;
 
     // in forward mode, we calculate the lit color immediately, and then apply some post-lighting effects here.
     var out: FragmentOutput;

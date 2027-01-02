@@ -369,7 +369,6 @@ pub fn rebuild_edited_avatar(
     mut editor: ResMut<RecordEditor>,
     time: Res<Time>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
     edited: Query<Entity, With<EditedAvatar>>,
@@ -398,7 +397,6 @@ pub fn rebuild_edited_avatar(
                 avatar,
                 0.0,
                 &mut meshes,
-                &mut materials,
                 &mut images,
                 &mut bindposes,
             );

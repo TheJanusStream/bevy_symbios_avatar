@@ -161,7 +161,9 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod animator;
+pub mod body_material;
 pub mod convert;
+pub mod daylight;
 pub mod driver;
 #[cfg(feature = "editor")]
 pub mod editor;
@@ -177,7 +179,9 @@ pub use animator::{
     Animator, AnimatorPlugin, Beat, Clips, Flying, GaitKind, adopt_bodies, floor_tilt,
     ground_normal, steer,
 };
+pub use body_material::{BodyExtension, BodyMaterial};
 pub use convert::{atlas_image, mesh_of, normal_image, orm_image, polymesh_to_bevy};
+pub use daylight::{BodyDaylight, light_bodies};
 pub use driver::{AvatarDriver, Drive, Drove, drive_avatar_bodies};
 #[cfg(feature = "editor")]
 pub use editor::{EditedAvatar, RecordEditor, RecordEditorPlugin};
@@ -241,8 +245,9 @@ impl Plugin for AvatarPlugin {
 /// off. Bring your own camera and lights: this crate draws a body and holds no
 /// opinion about the scene it stands in.
 ///
-/// It also registers [`SkinMaterial`], the skin's material, and embeds its
-/// shader (#64). **Add it after `DefaultPlugins`.** Both need `AssetPlugin`
+/// It also registers [`SkinMaterial`], the skin's material, and [`BodyMaterial`],
+/// that of all else a body wears, and embeds their
+/// shaders (#64). **Add it after `DefaultPlugins`.** Both need `AssetPlugin`
 /// to have been added first, as `DefaultPlugins` and `MinimalPlugins` plus
 /// `AssetPlugin` both do; without it the plugin still builds, and bodies draw
 /// their skin with a plain `StandardMaterial` as they did before. Drawing the
@@ -291,6 +296,10 @@ impl Plugin for AvatarDrawPlugin {
         // The skin's material and its shader (#64), where the app has an
         // asset server to take them.
         skin_material::register(app);
+        // And that of everything else a body wears, the same way.
+        body_material::register(app);
+        // What a body's place leaves of the sky's light, on all it is drawn with.
+        app.add_systems(Update, daylight::light_bodies.after(AvatarSystems::Apply));
         // An animal's standing fur, the same way: its material, how near it is
         // worn, and what puts it on. An app without the material has animals
         // in their painted skin alone, and nothing to do for them.

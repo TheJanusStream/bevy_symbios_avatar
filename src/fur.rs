@@ -716,7 +716,6 @@ mod tests {
         In((root, avatar)): In<(Entity, Option<Avatar>)>,
         mut commands: Commands,
         mut meshes: ResMut<Assets<Mesh>>,
-        mut materials: ResMut<Assets<StandardMaterial>>,
         mut images: ResMut<Assets<Image>>,
         mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
     ) {
@@ -726,7 +725,6 @@ mod tests {
             avatar.expect("a body"),
             0.0,
             &mut meshes,
-            &mut materials,
             &mut images,
             &mut bindposes,
         );

@@ -140,6 +140,16 @@ driver does it, and a body that nobody drives gets it from `stir_avatars`, which
 `AvatarPlugin` runs. The editor's `extra_axes` section adds and removes them. What
 hangs free of the legs, a skirt, a robe or a cloak, is turned by the same two.
 
+### Under a roof
+
+Bevy lights a body by the whole sky wherever it stands, and a dim room makes that
+plain. Only the application knows its roofs, so it says what gets in: put
+`BodyDaylight(0.3)` on a body's root, and its skin, fur, hair and clothes take
+the ambient light and the environment's by that share. Sun and lamps light it as
+ever. It travels in the top byte of each mesh's `MeshTag`, one number a body, so
+it costs no material and no draw, and copies that share their materials still
+stand each in a light of their own.
+
 ## Moving a body
 
 Two ways, and which one is right depends on what is asking. Either way,
